@@ -647,12 +647,12 @@ public class DomainAnalogySolver {
         buildSolverBatches();
 
         // The forced-effort nodes are the boundaries between the sub networks.
-        // No sub network derives the last flow on them, which belongs to the
-        // forcing element, this is done once after all sub networks are solved.
+        // Those get their efforts written by the connected elements and they
+        // have to be called separately at the end of the parallized solving 
+        // of subnets as we allow a race condition on parallel solving.
         forcedEffortNodes.clear();
         for (int i = 0; i < modelNodes.size(); i++) {
             if (hasForcedEffort[i]) {
-                modelNodes.get(i).setLastFlowSolvedExternally(true);
                 forcedEffortNodes.add(modelNodes.get(i));
             }
         }

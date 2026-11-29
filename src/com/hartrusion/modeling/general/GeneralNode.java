@@ -69,17 +69,6 @@ public class GeneralNode {
     public static final double FLOW_TOLERANCE = 1e-8;
 
     /**
-     * Marks that the last unknown flow on this node is not derived when the
-     * other flows are set, because the owner of the node calls
-     * {@link #solveLastFlow()} at a defined point of the calculation instead.
-     * The DomainAnalogySolver sets this on nodes with a forced effort, which
-     * are the boundaries between independently solved sub networks, so that no
-     * sub network derives a flow that belongs to the element forcing the
-     * effort while the neighbouring sub networks are still being solved.
-     */
-    private boolean lastFlowSolvedExternally;
-
-    /**
      * true, if there are only two elements connected to this node. This is not
      * needed here but classes extending this one are using that information.
      */
@@ -197,18 +186,6 @@ public class GeneralNode {
     }
 
     /**
-     * Defines whether the last unknown flow on this node is derived as soon as
-     * all other flows are known or only when {@link #solveLastFlow()} is called
-     * from outside. This is part of the model setup and must not be changed
-     * during a calculation run.
-     *
-     * @param solvedExternally true: derivation only by calling solveLastFlow.
-     */
-    public void setLastFlowSolvedExternally(boolean solvedExternally) {
-        lastFlowSolvedExternally = solvedExternally;
-    }
-
-    /**
      * Set effort value for this node and connected elements. Calling this
      * method will mark the effort as updated. Effort will be the same value on
      * each connected element.
@@ -309,21 +286,13 @@ public class GeneralNode {
         }
         fp.setFlowValue(snapToFlowTolerance(flow));
         fp.setFlowUpdated(true);
-        if (!lastFlowSolvedExternally) {
-            solveLastFlow();
-        }
+        
+        // try to self-solve on set:
+        solveLastFlow();
     }
 
     /**
-     * Derives the flow towards the only element whose flow is still unknown,
-     * because the sum of all flows on a node has to be zero. The derived flow
-     * is passed to that element so it can continue the calculation. Nothing
-     * happens if more than one or no flow is unknown.
-     *
-     * <p>
-     * This is called from setFlow on every node, except for nodes marked to
-     * have their last flow solved externally, on which the DomainAnalogySolver
-     * calls it after all sub networks have provided their flows.
+     * Tries to calculate the missing flow value if only one value is missing.
      *
      * @return true if a flow value was derived.
      */
