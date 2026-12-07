@@ -262,4 +262,46 @@ public class HeatNoMassWallExchangerTest {
         assertTrue(wallMassSaved);
         assertEquals(instance.getWallTemperature(), 333.0, 1e-12);
     }
+
+    /**
+     * A saved state contains the wall temperature and the fluid side of the
+     * saved cycle, so the first cycle after loading repeats the saved cycle,
+     * even if the exchanger was in a different state before loading. Without
+     * the fluid side in the saved state, the connection to the fluid would
+     * still be open in that cycle after the flow had stopped before.
+     */
+    @Test
+    public void testSavedCycleIsRepeatedAfterLoading() {
+        flow.setFlow(2.0);
+        srcOrigin.setOriginTemperature(300.0);
+        instance.setInitialWallTemperature(350.0);
+        runCycles(5);
+        double savedOutletTemperature = sinkNode.getTemperature(sinkOrigin);
+        double savedHeatFlow = instance.getHeatFlowToFluid();
+        double savedWallTemperature = instance.getWallTemperature();
+        List<AbstractIC> states = solver.getCurrentNetworkCondition();
+        boolean exchangerSaved = false;
+        for (AbstractIC ic : states) {
+            if (ic.getElementName().equals("Exchanger")) {
+                exchangerSaved = true;
+            }
+        }
+        assertTrue(exchangerSaved);
+
+        // Stopping the flow opens the connection to the fluid and the heat
+        // source heats up the wall, which changes all states of the exchanger.
+        flow.setFlow(0.0);
+        instance.setHeatSourcePower(1000.0);
+        runCycles(3);
+        flow.setFlow(2.0);
+        instance.setHeatSourcePower(0.0);
+        solver.setNetworkInitialCondition(states);
+        runCycles(1);
+
+        assertEquals(instance.getWallTemperature(), savedWallTemperature,
+                1e-12);
+        assertEquals(instance.getHeatFlowToFluid(), savedHeatFlow, 1e-9);
+        assertEquals(sinkNode.getTemperature(sinkOrigin),
+                savedOutletTemperature, 1e-12);
+    }
 }

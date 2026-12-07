@@ -30,7 +30,10 @@ import com.hartrusion.modeling.general.GeneralNode;
 import com.hartrusion.modeling.general.LinearDissipator;
 import com.hartrusion.modeling.general.OpenOrigin;
 import com.hartrusion.modeling.general.SelfCapacitance;
+import com.hartrusion.modeling.initial.AbstractIC;
 import com.hartrusion.modeling.initial.EnergyStorageIC;
+import com.hartrusion.modeling.initial.HeatNoMassWallExchangerIC;
+import com.hartrusion.modeling.initial.InitialConditions;
 
 /**
  * Heat fluid element without fluid mass that exchanges heat with a wall, which
@@ -60,7 +63,7 @@ import com.hartrusion.modeling.initial.EnergyStorageIC;
  * DomainAnalogySolver finds the thermal network while it traverses the heat
  * fluid network and solves both in the same cycle. Because the wall mass is an
  * element of the solver, its temperature is saved and restored with the
- * initial conditions of the solver, and the element needs no state of its own.
+ * initial conditions of the solver.
  * The solver cuts the thermal network at all three nodes, as each of them has
  * a forced effort, so that it calculates both dissipators directly by Ohm's
  * law and solves the heat source with OneEffortOneFlowSourceCircle.
@@ -74,6 +77,12 @@ import com.hartrusion.modeling.initial.EnergyStorageIC;
  * previous cycle, whereas the heat handler gives exactly this heat flow to the
  * fluid that flows in the current cycle, so that no energy is lost.
  * <p>
+ * The fluid side that was applied in a cycle is therefore a state of this
+ * element, which it saves as HeatNoMassWallExchangerIC. A saved state contains
+ * the values of the saved cycle and not those determined for the next cycle,
+ * because the wall mass also saves the temperature of the saved cycle, so that
+ * the network repeats the saved cycle consistently after loading.
+ * <p>
  * Because the fluid has no mass, a constant thermal resistance between wall and
  * fluid would let the outlet temperature exceed the wall temperature for small
  * flows. The heat handler therefore uses the effective conductance of a
@@ -85,7 +94,8 @@ import com.hartrusion.modeling.initial.EnergyStorageIC;
  *
  * @author Viktor Alexander Hartung
  */
-public class HeatNoMassWallExchanger extends HeatPassive {
+public class HeatNoMassWallExchanger extends HeatPassive
+        implements InitialConditions {
 
     /**
      * Temperature of the ambient and initial temperature of the wall in K,
@@ -129,6 +139,18 @@ public class HeatNoMassWallExchanger extends HeatPassive {
      * of the effective conductance for a large fluid flow.
      */
     private double wallToFluidConductance = DEFAULT_WALL_TO_FLUID_CONDUCTANCE;
+
+    /**
+     * Inlet temperature of the fluid in K that is applied to fluidOrigin in
+     * the current cycle, which is part of the saved state.
+     */
+    private double fluidTemperature = DEFAULT_AMBIENT_TEMPERATURE;
+
+    /**
+     * Effective conductance between wall and fluid in W/K that is applied to
+     * wallToFluid in the current cycle, which is part of the saved state.
+     */
+    private double fluidConductance = 0.0;
 
     /**
      * Inlet temperature of the fluid in K that the heat handler determined in
@@ -176,10 +198,10 @@ public class HeatNoMassWallExchanger extends HeatPassive {
         setCoupledElement(fluidOrigin);
 
         ambientOrigin.setEffort(DEFAULT_AMBIENT_TEMPERATURE);
-        fluidOrigin.setEffort(nextFluidTemperature);
+        fluidOrigin.setEffort(fluidTemperature);
         wallToAmbient.setConductanceParameter(
                 DEFAULT_WALL_TO_AMBIENT_CONDUCTANCE);
-        wallToFluid.setConductanceParameter(nextFluidConductance);
+        wallToFluid.setConductanceParameter(fluidConductance);
         heatSource.setFlow(0.0);
         wallMass.setTimeConstant(DEFAULT_WALL_HEAT_CAPACITY);
         setInitialWallTemperature(DEFAULT_AMBIENT_TEMPERATURE);
@@ -216,8 +238,10 @@ public class HeatNoMassWallExchanger extends HeatPassive {
     @Override
     public void prepareCalculation() {
         super.prepareCalculation(); // also calls the heat handler
-        fluidOrigin.setEffort(nextFluidTemperature);
-        wallToFluid.setConductanceParameter(nextFluidConductance);
+        fluidTemperature = nextFluidTemperature;
+        fluidConductance = nextFluidConductance;
+        fluidOrigin.setEffort(fluidTemperature);
+        wallToFluid.setConductanceParameter(fluidConductance);
     }
 
     @Override
@@ -230,14 +254,14 @@ public class HeatNoMassWallExchanger extends HeatPassive {
      * applies to the thermal network for the next cycle. Called once per cycle
      * from the heat handler of this element.
      *
-     * @param fluidTemperature Inlet temperature of the fluid in K
-     * @param fluidConductance Effective conductance between wall and fluid in
-     * W/K, a value of zero opens the connection
+     * @param inletTemperature Inlet temperature of the fluid in K
+     * @param effectiveConductance Effective conductance between wall and fluid
+     * in W/K, a value of zero opens the connection
      */
-    void setFluidSideForNextCycle(double fluidTemperature,
-            double fluidConductance) {
-        nextFluidTemperature = fluidTemperature;
-        nextFluidConductance = fluidConductance;
+    void setFluidSideForNextCycle(double inletTemperature,
+            double effectiveConductance) {
+        nextFluidTemperature = inletTemperature;
+        nextFluidConductance = effectiveConductance;
     }
 
     /**
@@ -352,5 +376,36 @@ public class HeatNoMassWallExchanger extends HeatPassive {
      */
     public double getHeatFlowToFluid() {
         return wallNode.getFlow(wallToFluid);
+    }
+
+    /**
+     * Returns the fluid side that was applied in the current cycle. The wall
+     * temperature is not part of it, because the wall mass saves it itself.
+     *
+     * @return HeatNoMassWallExchangerIC with the name of this element
+     */
+    @Override
+    public AbstractIC getState() {
+        HeatNoMassWallExchangerIC ic = new HeatNoMassWallExchangerIC();
+        ic.setElementName(toString());
+        ic.setFluidTemperature(fluidTemperature);
+        ic.setFluidConductance(fluidConductance);
+        return ic;
+    }
+
+    /**
+     * Restores the fluid side of a saved cycle, which the next preparation
+     * applies to the thermal network, so that the saved cycle is repeated.
+     *
+     * @param ic HeatNoMassWallExchangerIC with the name of this element
+     */
+    @Override
+    public void setInitialCondition(AbstractIC ic) {
+        checkInitialConditionName(ic);
+        HeatNoMassWallExchangerIC exchangerIc = (HeatNoMassWallExchangerIC) ic;
+        fluidTemperature = exchangerIc.getFluidTemperature();
+        fluidConductance = exchangerIc.getFluidConductance();
+        nextFluidTemperature = fluidTemperature;
+        nextFluidConductance = fluidConductance;
     }
 }
