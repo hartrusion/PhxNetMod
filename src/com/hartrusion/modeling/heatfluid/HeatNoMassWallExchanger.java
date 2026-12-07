@@ -25,19 +25,12 @@ package com.hartrusion.modeling.heatfluid;
 
 import com.hartrusion.modeling.ElementType;
 import com.hartrusion.modeling.PhysicalDomain;
-import com.hartrusion.modeling.exceptions.ModelErrorException;
-import com.hartrusion.modeling.exceptions.WrongSolverException;
-import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.FlowSource;
 import com.hartrusion.modeling.general.GeneralNode;
 import com.hartrusion.modeling.general.LinearDissipator;
 import com.hartrusion.modeling.general.OpenOrigin;
 import com.hartrusion.modeling.general.SelfCapacitance;
-import com.hartrusion.modeling.initial.AbstractIC;
 import com.hartrusion.modeling.initial.EnergyStorageIC;
-import com.hartrusion.modeling.initial.InitialConditions;
-import com.hartrusion.modeling.solvers.DualOriginCenterCapacitanceSolver;
-import java.util.List;
 
 /**
  * Heat fluid element without fluid mass that exchanges heat with a wall, which
@@ -50,8 +43,7 @@ import java.util.List;
  * The element is a flow-through element of the heat fluid domain without any
  * hydraulic property, so it is bridged like {@link HeatThermalExchanger} and
  * can be placed in series with any other element of a flow path. The wall is
- * modeled by a small network of the thermal domain that each instance owns
- * completely:
+ * modeled by a small network of the thermal domain that each instance owns:
  *
  * <pre>
  *                wallNode (wall temperature)
@@ -64,32 +56,36 @@ import java.util.List;
  *    _|_ ambientOrigin            _|_ fluidOrigin (inlet temperature)
  * </pre>
  * <p>
- * This thermal network is deliberately not coupled to the heat fluid network
- * with setCoupledElement, so that the DomainAnalogySolver does not find it
- * while it traverses the model. The network is instead prepared in
- * {@link #prepareCalculation()} and solved by a
- * {@link DualOriginCenterCapacitanceSolver} as soon as the heat handler of
- * this element knows the flow and the inlet temperature, which solves it in a
- * single pass without iterations and without any additional thread.
+ * The element is coupled to fluidOrigin with setCoupledElement, so that the
+ * DomainAnalogySolver finds the thermal network while it traverses the heat
+ * fluid network and solves both in the same cycle. Because the wall mass is an
+ * element of the solver, its temperature is saved and restored with the
+ * initial conditions of the solver, and the element needs no state of its own.
+ * The solver cuts the thermal network at all three nodes, as each of them has
+ * a forced effort, so that it calculates both dissipators directly by Ohm's
+ * law and solves the heat source with OneEffortOneFlowSourceCircle.
+ * <p>
+ * The solver calculates fluidOrigin at the beginning of each cycle, before the
+ * heat handler of this element knows the inlet temperature of this cycle. The
+ * heat handler therefore stores the inlet temperature and the conductance
+ * between wall and fluid of the current cycle, and {@link #prepareCalculation()}
+ * applies them to the thermal network for the next cycle. The heat flow into
+ * the fluid is thus based on the inlet temperature and the flow of the
+ * previous cycle, whereas the heat handler gives exactly this heat flow to the
+ * fluid that flows in the current cycle, so that no energy is lost.
  * <p>
  * Because the fluid has no mass, a constant thermal resistance between wall and
  * fluid would let the outlet temperature exceed the wall temperature for small
- * flows. The heat handler therefore sets the conductance of wallToFluid in
- * every cycle to the effective conductance of a massless fluid along a wall of
- * constant temperature, which uses the inlet temperature on the fluid side.
- * The resistance is open while there is no flow.
- * <p>
- * The wall temperature is the only state of this element and is stored as an
- * initial condition with the name of this element, so that it is saved and
- * restored together with the state of the solver that holds the heat fluid
- * network.
+ * flows. The heat handler therefore uses the effective conductance of a
+ * massless fluid along a wall of constant temperature, which approaches the
+ * conductance of the wall for large flows. The resistance is open while there
+ * is no flow.
  * <p>
  * LLM code generated with Claude Opus 5.5.
  *
  * @author Viktor Alexander Hartung
  */
-public class HeatNoMassWallExchanger extends HeatPassive
-        implements InitialConditions {
+public class HeatNoMassWallExchanger extends HeatPassive {
 
     /**
      * Temperature of the ambient and initial temperature of the wall in K,
@@ -126,14 +122,6 @@ public class HeatNoMassWallExchanger extends HeatPassive
     private final FlowSource heatSource;
     private final SelfCapacitance wallMass;
 
-    /**
-     * All elements of the thermal wall network, used to prepare them and to
-     * give them names.
-     */
-    private final List<AbstractElement> thermalElements;
-
-    private final DualOriginCenterCapacitanceSolver wallSolver;
-
     private final HeatNoMassWallExchangerHandler heatHandler;
 
     /**
@@ -143,10 +131,18 @@ public class HeatNoMassWallExchanger extends HeatPassive
     private double wallToFluidConductance = DEFAULT_WALL_TO_FLUID_CONDUCTANCE;
 
     /**
-     * Heat flow from the wall into the fluid in W as calculated in the last
-     * solved cycle. A negative value means that the fluid heats up the wall.
+     * Inlet temperature of the fluid in K that the heat handler determined in
+     * the current cycle and that is applied to fluidOrigin for the next cycle.
      */
-    private double heatFlowToFluid;
+    private double nextFluidTemperature = DEFAULT_AMBIENT_TEMPERATURE;
+
+    /**
+     * Effective conductance between wall and fluid in W/K that the heat
+     * handler determined in the current cycle and that is applied to
+     * wallToFluid for the next cycle. Zero opens the connection, which is the
+     * state until the first flow occurs.
+     */
+    private double nextFluidConductance = 0.0;
 
     public HeatNoMassWallExchanger() {
         elementType = ElementType.BRIDGED;
@@ -175,29 +171,24 @@ public class HeatNoMassWallExchanger extends HeatPassive
         heatSource.connectBetween(ambientNode, wallNode);
         wallMass.connectTo(wallNode);
 
-        thermalElements = List.of(ambientOrigin, fluidOrigin, wallToAmbient,
-                wallToFluid, heatSource, wallMass);
-        try {
-            wallSolver = new DualOriginCenterCapacitanceSolver(
-                    List.of(ambientNode, fluidNode, wallNode),
-                    thermalElements);
-        } catch (WrongSolverException ex) {
-            throw new ModelErrorException("Thermal wall network does not "
-                    + "match its dedicated solver.");
-        }
+        // The fluid origin is the interface between the heat fluid domain and
+        // the thermal network, so the solver finds the network through it.
+        setCoupledElement(fluidOrigin);
 
         ambientOrigin.setEffort(DEFAULT_AMBIENT_TEMPERATURE);
-        fluidOrigin.setEffort(DEFAULT_AMBIENT_TEMPERATURE);
+        fluidOrigin.setEffort(nextFluidTemperature);
         wallToAmbient.setConductanceParameter(
                 DEFAULT_WALL_TO_AMBIENT_CONDUCTANCE);
+        wallToFluid.setConductanceParameter(nextFluidConductance);
         heatSource.setFlow(0.0);
         wallMass.setTimeConstant(DEFAULT_WALL_HEAT_CAPACITY);
-        forceWallTemperature(DEFAULT_AMBIENT_TEMPERATURE);
+        setInitialWallTemperature(DEFAULT_AMBIENT_TEMPERATURE);
     }
 
     /**
      * Sets the name of this element and derives the names of the elements and
-     * nodes of the thermal wall network from it.
+     * nodes of the thermal wall network from it. The name of the wall mass
+     * identifies the wall temperature in the saved initial conditions.
      *
      * @param name Name of this element
      */
@@ -216,16 +207,17 @@ public class HeatNoMassWallExchanger extends HeatPassive
     }
 
     /**
-     * Prepares the heat fluid side and the thermal wall network. Preparing the
-     * wall mass applies the temperature change that was integrated in the
-     * previous cycle.
+     * Prepares the heat fluid side and applies the fluid side of the previous
+     * cycle to the thermal network. The elements of the thermal network are
+     * prepared by the solver itself, and the order of both preparations does
+     * not matter, because the preparation of origin and dissipator does not
+     * change the values that are set here.
      */
     @Override
     public void prepareCalculation() {
         super.prepareCalculation(); // also calls the heat handler
-        for (AbstractElement e : thermalElements) {
-            e.prepareCalculation();
-        }
+        fluidOrigin.setEffort(nextFluidTemperature);
+        wallToFluid.setConductanceParameter(nextFluidConductance);
     }
 
     @Override
@@ -234,20 +226,29 @@ public class HeatNoMassWallExchanger extends HeatPassive
     }
 
     /**
-     * Solves the thermal wall network with the given fluid side and stores the
-     * resulting heat flow into the fluid. Called once per cycle from the heat
-     * handler of this element, as soon as it knows flow and inlet temperature.
+     * Stores the fluid side of the current cycle, which prepareCalculation
+     * applies to the thermal network for the next cycle. Called once per cycle
+     * from the heat handler of this element.
      *
-     * @param fluidTemperature Temperature on the fluid side in K, which is the
-     * inlet temperature of the fluid
+     * @param fluidTemperature Inlet temperature of the fluid in K
      * @param fluidConductance Effective conductance between wall and fluid in
      * W/K, a value of zero opens the connection
      */
-    void solveWallNetwork(double fluidTemperature, double fluidConductance) {
-        fluidOrigin.setEffort(fluidTemperature);
-        wallToFluid.setConductanceParameter(fluidConductance);
-        wallSolver.solveNetwork();
-        heatFlowToFluid = wallNode.getFlow(wallToFluid);
+    void setFluidSideForNextCycle(double fluidTemperature,
+            double fluidConductance) {
+        nextFluidTemperature = fluidTemperature;
+        nextFluidConductance = fluidConductance;
+    }
+
+    /**
+     * Checks if the solver has already calculated the heat flow between wall
+     * and fluid in the current cycle, which the heat handler waits for before
+     * it sets the outlet temperature.
+     *
+     * @return true if the heat flow of the current cycle is known
+     */
+    boolean isHeatFlowToFluidCalculated() {
+        return wallNode.flowUpdated(wallToFluid);
     }
 
     /**
@@ -321,10 +322,18 @@ public class HeatNoMassWallExchanger extends HeatPassive
     }
 
     /**
+     * Sets the wall temperature before the simulation starts. The initial
+     * condition of the capacitance is used instead of setInitialEffort,
+     * because it also replaces the value that was already integrated for the
+     * next cycle.
+     *
      * @param temperature Wall temperature in K
      */
     public void setInitialWallTemperature(double temperature) {
-        forceWallTemperature(temperature);
+        EnergyStorageIC wallIc = new EnergyStorageIC();
+        wallIc.setElementName(wallMass.toString());
+        wallIc.setStateValue(temperature);
+        wallMass.setInitialCondition(wallIc);
     }
 
     /**
@@ -338,40 +347,10 @@ public class HeatNoMassWallExchanger extends HeatPassive
     }
 
     /**
-     * @return Heat flow from the wall into the fluid in W of the last cycle,
-     * negative if the fluid heats up the wall.
+     * @return Heat flow from the wall into the fluid in W of the last
+     * calculated cycle, negative if the fluid heats up the wall.
      */
     public double getHeatFlowToFluid() {
-        return heatFlowToFluid;
-    }
-
-    /**
-     * Forces a new state value on the wall mass. The initial condition of the
-     * capacitance is used instead of setInitialEffort, because it also
-     * replaces the value that was already integrated for the next cycle, so
-     * that a value set during a running simulation is not overwritten by the
-     * next preparation.
-     *
-     * @param temperature Wall temperature in K
-     */
-    private void forceWallTemperature(double temperature) {
-        EnergyStorageIC wallIc = new EnergyStorageIC();
-        wallIc.setElementName(wallMass.toString());
-        wallIc.setStateValue(temperature);
-        wallMass.setInitialCondition(wallIc);
-    }
-
-    @Override
-    public AbstractIC getState() {
-        EnergyStorageIC ic = new EnergyStorageIC();
-        ic.setElementName(toString());
-        ic.setStateValue(wallMass.getEffort());
-        return ic;
-    }
-
-    @Override
-    public void setInitialCondition(AbstractIC ic) {
-        checkInitialConditionName(ic);
-        forceWallTemperature(((EnergyStorageIC) ic).getStateValue());
+        return wallNode.getFlow(wallToFluid);
     }
 }

@@ -30,22 +30,28 @@ import java.util.List;
 
 /**
  * Heat handler of the {@link HeatNoMassWallExchanger}, which calculates the
- * outlet temperature of the massless fluid and triggers the solution of the
- * thermal wall network of its element once per cycle.
+ * outlet temperature of the massless fluid from the heat flow between wall and
+ * fluid and determines the fluid side of the thermal wall network for the next
+ * cycle.
  * <p>
  * The fluid has no mass, so the heat transfer between wall and fluid follows
  * the exact solution for a fluid flowing along a wall of constant temperature.
  * With the capacity rate C = m * c of the fluid and the conductance kA of the
  * wall, the effectiveness is e = 1 - exp(-kA / C) and the heat flow into the
  * fluid is Q = e * C * (T_wall - T_in). The handler passes the effective
- * conductance e * C together with the inlet temperature to the thermal wall
- * network, so that the wall network delivers Q, and sets the outlet
- * temperature to T_in + Q / C. The outlet temperature therefore always lies
- * between the inlet temperature and the wall temperature, also for very small
- * flows, while the effective conductance approaches kA for large flows.
+ * conductance e * C together with the inlet temperature to its element, which
+ * applies both to the thermal wall network in the next cycle, because the
+ * solver has already calculated the fluid side of the wall network when the
+ * inlet temperature of the current cycle becomes known.
  * <p>
- * The wall network is also solved if there is no flow, because the heat source
- * still heats up the wall while the connection to the fluid is open.
+ * The outlet temperature is T_in + Q / C with the heat flow Q that the solver
+ * calculated in the current cycle from the values of the previous cycle, so
+ * that the fluid receives exactly the heat that the wall loses. If the flow or
+ * the inlet temperature changes strongly between two cycles, this outlet
+ * temperature could leave the range between inlet temperature and wall
+ * temperature, which a massless fluid can not do, so the handler limits it to
+ * this range. Without flow, the connection to the fluid is opened for the next
+ * cycle and the heat flow of the current cycle is not given to any fluid.
  * <p>
  * LLM code generated with Claude Opus 5.5.
  *
@@ -71,8 +77,9 @@ public class HeatNoMassWallExchangerHandler implements HeatHandler {
     private final HeatNoMassWallExchanger element;
 
     /**
-     * Marks that the wall network was solved and the outlet temperature was
-     * set in the current cycle, so that the calculation is done only once.
+     * Marks that the outlet temperature was set and the fluid side for the
+     * next cycle was stored in the current cycle, so that the calculation is
+     * done only once.
      */
     private boolean calculationFinished;
 
@@ -130,25 +137,35 @@ public class HeatNoMassWallExchangerHandler implements HeatHandler {
             setNoFlowCondition();
             return true;
         }
+        if (!element.isHeatFlowToFluidCalculated()) {
+            return false; // wait for the solver to solve the wall network
+        }
         double inletTemperature = inNode.getTemperature(element);
         double capacityRate = inNode.getFlow(element) * SPECIFIC_HEAT_CAPACITY;
         double effectiveness = 1.0 - Math.exp(
                 -element.getWallToFluidConductance() / capacityRate);
-        element.solveWallNetwork(inletTemperature,
+        element.setFluidSideForNextCycle(inletTemperature,
                 effectiveness * capacityRate);
-        outNode.setTemperature(inletTemperature
-                + element.getHeatFlowToFluid() / capacityRate, element);
+
+        double wallTemperature = element.getWallTemperature();
+        double outletTemperature = inletTemperature
+                + element.getHeatFlowToFluid() / capacityRate;
+        double lowerLimit = Math.min(inletTemperature, wallTemperature);
+        double upperLimit = Math.max(inletTemperature, wallTemperature);
+        outletTemperature = Math.max(lowerLimit,
+                Math.min(upperLimit, outletTemperature));
+        outNode.setTemperature(outletTemperature, element);
         calculationFinished = true;
         return true;
     }
 
     /**
-     * Solves the wall network with an open connection to the fluid, so that
-     * the heat source and the ambient still change the wall temperature, and
-     * passes the missing temperature to all nodes that are not updated.
+     * Opens the connection between wall and fluid for the next cycle and
+     * passes the missing temperature to all nodes that are not updated. The
+     * heat source and the ambient still change the wall temperature.
      */
     private void setNoFlowCondition() {
-        element.solveWallNetwork(element.getWallTemperature(), 0.0);
+        element.setFluidSideForNextCycle(element.getWallTemperature(), 0.0);
         for (HeatNode hn : heatNodes) {
             if (!hn.temperatureUpdated(element)) {
                 hn.setNoTemperature(element);

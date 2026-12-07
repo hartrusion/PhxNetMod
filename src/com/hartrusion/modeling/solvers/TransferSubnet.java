@@ -793,6 +793,12 @@ public class TransferSubnet extends LinearNetwork {
                 // A ring of resistors and effort sources which is lifted by
                 // a grounded effort source on one of its nodes.
                 dedicatedSolver = new FloatingEffortRing(nodes, elements);
+            } else if (OneEffortOneFlowSourceCircle.isSolveableBySolver(
+                    nodes, elements)) {
+                // A flow source between two forced boundaries, as the heat
+                // source of a wall exchanger between ambient and wall.
+                dedicatedSolver = new OneEffortOneFlowSourceCircle(
+                        nodes, elements);
             } else if (NodalAnalysis.isSolvableByNodalAnalysis(nodes, elements,
                     forcedNodeProviders)) {
                 // If none of the dedicated circuits work, go for a more

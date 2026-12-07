@@ -24,7 +24,9 @@
 package com.hartrusion.modeling.heatfluid;
 
 import com.hartrusion.modeling.initial.AbstractIC;
+import com.hartrusion.modeling.initial.EnergyStorageIC;
 import com.hartrusion.modeling.solvers.DomainAnalogySolver;
+import java.util.List;
 import com.hartrusion.util.SimpleLogOut;
 import static org.testng.Assert.*;
 import org.testng.annotations.BeforeClass;
@@ -33,8 +35,10 @@ import org.testng.annotations.Test;
 
 /**
  * Tests the HeatNoMassWallExchanger in a heat fluid network that is solved by
- * the DomainAnalogySolver, which also triggers the dedicated solver of the
- * thermal wall network inside the element.
+ * the DomainAnalogySolver, which finds the thermal wall network through the
+ * coupling of the element and solves it in the same cycle. The fluid side of
+ * the wall network uses the inlet temperature and the flow of the previous
+ * cycle, so a new flow reaches the wall with a delay of one cycle.
  *
  * <pre>
  *   srcOrigin    srcNode   flow     midNode  instance  sinkNode   sinkOrigin
@@ -125,8 +129,10 @@ public class HeatNoMassWallExchangerTest {
 
     /**
      * With 2 kg/s, the capacity rate equals the conductance of 8400 W/K, so the
-     * effectiveness is 1 - exp(-1) and the fluid leaves with 300 K plus this
-     * fraction of the 50 K difference to the wall.
+     * effectiveness is 1 - exp(-1). The first cycle only determines the fluid
+     * side, so the fluid leaves with its inlet temperature. In the second
+     * cycle, it leaves with 300 K plus this fraction of the 50 K difference to
+     * the wall.
      */
     @Test
     public void testOutletTemperatureWithFlow() {
@@ -135,7 +141,9 @@ public class HeatNoMassWallExchangerTest {
         instance.setInitialWallTemperature(350.0);
 
         runCycles(1);
+        assertEquals(sinkNode.getTemperature(sinkOrigin), 300.0, 1e-9);
 
+        runCycles(1);
         double effectiveness = 1.0 - Math.exp(-1.0);
         double outletTemperature = sinkNode.getTemperature(sinkOrigin);
         assertTrue(instance.isCalculationFinished());
@@ -159,12 +167,39 @@ public class HeatNoMassWallExchangerTest {
         sinkOrigin.setOriginTemperature(300.0);
         instance.setInitialWallTemperature(350.0);
 
-        runCycles(1);
+        runCycles(2);
 
         double effectiveness = 1.0 - Math.exp(-1.0);
         assertTrue(instance.isCalculationFinished());
         assertEquals(midNode.getTemperature(flow),
                 300.0 + effectiveness * 50.0, 1e-9);
+    }
+
+    /**
+     * The fluid receives exactly the heat that the wall loses. The heat flow
+     * of a cycle changes the wall temperature with the next cycle, so the heat
+     * of the cycles up to the second last one has left the wall after all
+     * cycles.
+     */
+    @Test
+    public void testEnergyBalance() {
+        flow.setFlow(2.0);
+        srcOrigin.setOriginTemperature(300.0);
+        instance.setInitialWallTemperature(350.0);
+
+        double heatToFluid = 0.0;
+        int cycles = 50;
+        for (int idx = 0; idx < cycles; idx++) {
+            runCycles(1);
+            if (idx < cycles - 1) {
+                heatToFluid += 0.1 * 2.0 * SPEC_HEAT_CAP
+                        * (sinkNode.getTemperature(sinkOrigin) - 300.0);
+            }
+        }
+
+        assertTrue(heatToFluid > 0.0);
+        assertEquals(heatToFluid,
+                1000.0 * (350.0 - instance.getWallTemperature()), 1e-6);
     }
 
     /**
@@ -184,35 +219,47 @@ public class HeatNoMassWallExchangerTest {
     }
 
     /**
-     * A flow that stops must not leave any heat transfer to the fluid, while
-     * the network is still solved completely.
+     * A flow that stops opens the connection to the fluid for the next cycle,
+     * so no heat transfer to the fluid remains, while the network is still
+     * solved completely.
      */
     @Test
     public void testFlowStops() {
         flow.setFlow(2.0);
         srcOrigin.setOriginTemperature(300.0);
         instance.setInitialWallTemperature(350.0);
-        runCycles(1);
+        runCycles(2);
         assertTrue(instance.getHeatFlowToFluid() > 0.0);
 
         flow.setFlow(0.0);
-        runCycles(1);
+        runCycles(2);
 
         assertTrue(instance.isCalculationFinished());
         assertEquals(instance.getHeatFlowToFluid(), 0.0, 1e-12);
     }
 
     /**
-     * The wall temperature is stored and restored as initial condition.
+     * The wall temperature is saved and restored with the initial conditions
+     * of the solver, because the solver knows the wall mass through the
+     * coupling of the element.
      */
     @Test
-    public void testInitialCondition() {
+    public void testInitialConditionThroughSolver() {
         instance.setInitialWallTemperature(333.0);
-        AbstractIC state = instance.getState();
+        List<AbstractIC> states = solver.getCurrentNetworkCondition();
         instance.setInitialWallTemperature(300.0);
 
-        instance.setInitialCondition(state);
+        solver.setNetworkInitialCondition(states);
 
+        boolean wallMassSaved = false;
+        for (AbstractIC ic : states) {
+            if (ic.getElementName().equals("ExchangerWallMass")) {
+                wallMassSaved = true;
+                assertEquals(((EnergyStorageIC) ic).getStateValue(), 333.0,
+                        1e-12);
+            }
+        }
+        assertTrue(wallMassSaved);
         assertEquals(instance.getWallTemperature(), 333.0, 1e-12);
     }
 }
