@@ -102,9 +102,8 @@ public class PhasedClosedSteamedReservoir extends SelfCapacitance
         super(PhysicalDomain.PHASEDFLUID);
         // if everything is implemented proper, the stateValue will be written
         // when setting initial conditions. However, if not, to have at least
-        // something that does allow to have a solution instead of crashing 
-        // right away, we will set the stateValue to a positive value. 0 is
-        // not allowed as the handler will not accept it.
+        // something that does allow to have a solution, we will set the
+        // stateValue to a positive value.
         stateValue = 1.0;
         setTimeConstant(1.0); // see doc header
         this.fluidProperties = fluidProperties;
@@ -113,6 +112,7 @@ public class PhasedClosedSteamedReservoir extends SelfCapacitance
         // updated: attach the separation handler for fluid and steam separation
         phasedHandler = new PhasedVolumeSeparationHandler(
                 fluidProperties, this);
+        phasedHandler.setStaticMass(1.0);
     }
 
     @Override
@@ -216,12 +216,28 @@ public class PhasedClosedSteamedReservoir extends SelfCapacitance
      * Allows replacing the attached phased handler with an other handler class.
      * Intended usage is to be able to attach the PhasedThermalVolume handler to
      * be able to simulate thermal/temperature exchange with the reservoir. For
-     * this case, the handler has to be replaced.
+     * this case, the handler has to be replaced. The static mass of the
+     * previous handler is taken over by the new handler.
      *
      * @param phasedHandler
      */
     public void setPhasedHandler(PhasedAbstractVolumizedHandler phasedHandler) {
+        phasedHandler.setStaticMass(this.phasedHandler.getStaticMass());
         this.phasedHandler = phasedHandler;
+    }
+
+    /**
+     * Sets the static mass of the phased handler, which always takes part in
+     * the mixing of the heat energy, so that the reservoir can run empty
+     * without stopping the model. The default value is 1 kg.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param staticMass Mass in kg
+     */
+    @Override
+    public void setStaticMass(double staticMass) {
+        phasedHandler.setStaticMass(staticMass);
     }
 
     @Override

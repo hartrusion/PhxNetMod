@@ -82,6 +82,9 @@ public class PhasedExpandingThermalExchanger extends AbstractElement
         elementType = ElementType.BRIDGED;
         phasedHandler = new PhasedExpandingThermalVolumeHandler(
                 fluidProperties, this);
+        // Default static mass which keeps the mixing calculation alive if the
+        // element runs empty, usually overwritten by setThermalDimension.
+        phasedHandler.setStaticMass(1.0);
     }
 
     /**
@@ -243,6 +246,21 @@ public class PhasedExpandingThermalExchanger extends AbstractElement
     @Override
     public void setInitialMass(double mass) {
         phasedHandler.setInnerHeatedMass(mass);
+    }
+
+    /**
+     * Sets the static mass of the phased handler, which always takes part in
+     * the mixing of the heat energy but not in the density or volume of the
+     * fluid. It is also set by setThermalDimension, and its default value is
+     * 1 kg.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param staticMass Mass in kg
+     */
+    @Override
+    public void setStaticMass(double staticMass) {
+        phasedHandler.setStaticMass(staticMass);
     }
 
     /**

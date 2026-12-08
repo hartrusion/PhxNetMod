@@ -78,6 +78,7 @@ public final class HeatThermalVolumeHandler extends HeatAbstractVolumizedHandler
         double flow;
         double flowIn;
         double heatedVolumeFlowIn; // mass times Temperature
+        double mixingMass;
 
         // all updated flows leaving this element will get the temperature
         // assigned towards those ports, resulting them in beeing updated.
@@ -152,18 +153,19 @@ public final class HeatThermalVolumeHandler extends HeatAbstractVolumizedHandler
             // Depending on values, different equations are used. If there is
             // no heat exchange or whatsoever, there will be no calculations
             // performed to preserve exact bit values of the physical values.
+            mixingMass = getMixingMass();
             if (flowIn > 0.0 && thermalSource.getFlow() != 0.0) {
-                nextTemperature = (innerThermalMass * temperature
+                nextTemperature = (mixingMass * temperature
                         + heatedVolumeFlowIn
                         - thermalSource.getFlow() / specHeatCap * stepTime)
-                        / (innerThermalMass + flowIn);
+                        / (mixingMass + flowIn);
             } else if (flowIn > 0.0 && thermalSource.getFlow() == 0.0) {
-                nextTemperature = (innerThermalMass * temperature
-                        + heatedVolumeFlowIn) / (innerThermalMass + flowIn);
+                nextTemperature = (mixingMass * temperature
+                        + heatedVolumeFlowIn) / (mixingMass + flowIn);
             } else if (flowIn == 0.0 && thermalSource.getFlow() != 0.0) {
-                nextTemperature = (innerThermalMass * temperature
+                nextTemperature = (mixingMass * temperature
                         - thermalSource.getFlow() / specHeatCap * stepTime)
-                        / innerThermalMass;
+                        / mixingMass;
             } else {
                 nextTemperature = temperature;
             }

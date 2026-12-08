@@ -35,6 +35,17 @@ import com.hartrusion.util.ArraysExt;
  * handler classes.
  * <p>
  * Handles volumized heat energy.
+ * <p>
+ * Elements with a variable mass, such as reservoirs, can run empty or even get
+ * a negative stored mass by an overshoot of the model, for example if a valve
+ * closes too slowly. A mixing heat energy can not be calculated for such a
+ * mass, so those elements set an additional static mass, which is always part
+ * of the mixing calculation. The mass used for mixing is the static mass plus
+ * the stored mass, whereas a negative stored mass is ignored instead of being
+ * subtracted from the static mass. This produces a calculation error but keeps
+ * the model running in such exceptional states. The static mass is zero by
+ * default, because elements with a constant mass always have a positive mass
+ * and must not be changed by it.
  *
  * @author Viktor Alexander Hartung
  */
@@ -62,6 +73,14 @@ public abstract class PhasedAbstractVolumizedHandler implements PhasedHandler {
      * This has to be set in kg.
      */
     protected double innerHeatMass = 10;
+
+    /**
+     * Minimum mass in kg which is always part of the mixing calculation and
+     * which keeps a heat energy even if the stored mass is zero or negative.
+     * A value of zero disables it, which is the default for elements with a
+     * constant mass.
+     */
+    protected double staticMass = 0.0;
 
     /**
      * Heat energy that is present in this element. The default value is for 25
@@ -212,13 +231,62 @@ public abstract class PhasedAbstractVolumizedHandler implements PhasedHandler {
         return heatEnergy;
     }
 
+    /**
+     * Sets the stored mass of the element. A zero or negative value is only
+     * accepted if a static mass is set, because the negative part is then
+     * ignored by the mixing calculation.
+     *
+     * @param heatedMass Mass in kg
+     */
     @Override
     public void setInnerHeatedMass(double heatedMass) {
-        if (heatedMass <= 0.0) {
+        if (heatedMass <= 0.0 && staticMass <= 0.0) {
             throw new ModelErrorException("Heated mass must never be a "
                     + "negative value, this is physically impossible.");
         }
         this.innerHeatMass = heatedMass;
+    }
+
+    /**
+     * Sets the static mass, which is always part of the mixing calculation in
+     * addition to the stored mass and which keeps a heat energy if the stored
+     * mass becomes zero or negative.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param staticMass Mass in kg, zero disables the static mass.
+     */
+    public void setStaticMass(double staticMass) {
+        if (staticMass < 0.0) {
+            throw new IllegalArgumentException("Static mass must not be "
+                    + "negative.");
+        }
+        this.staticMass = staticMass;
+    }
+
+    /**
+     * Returns the static mass, which is always part of the mixing calculation.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @return Mass in kg
+     */
+    public double getStaticMass() {
+        return staticMass;
+    }
+
+    /**
+     * Returns the mass which takes part in the mixing calculation of the heat
+     * energy. It consists of the static mass and the stored mass, whereas a
+     * negative stored mass is ignored so that the static mass is never reduced
+     * by it.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @return Mass in kg
+     */
+    protected double getMixingMass() {
+        return staticMass + Math.max(0.0, innerHeatMass);
     }
 
     /**

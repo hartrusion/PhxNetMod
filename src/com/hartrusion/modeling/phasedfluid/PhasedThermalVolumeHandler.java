@@ -106,6 +106,7 @@ public class PhasedThermalVolumeHandler extends PhasedAbstractVolumizedHandler {
         double flow;
         double flowIn;
         double heatedVolumeFlowIn; // mass times Temperature
+        double mixingMass;
 
         // all updated flows leaving this element will get the heat energy
         // assigned towards those ports, resulting them in beeing updated.
@@ -151,18 +152,19 @@ public class PhasedThermalVolumeHandler extends PhasedAbstractVolumizedHandler {
             // Depending on values, different equations are used. If there is
             // no heat exchange or whatsoever, there will be no calculations
             // performed to preserve exact bit values of the physical values.
+            mixingMass = getMixingMass();
             if (flowIn > 0.0 && thermalSource.getFlow() != 0.0) {
-                nextHeatEnergy = (innerHeatMass * heatEnergy
+                nextHeatEnergy = (mixingMass * heatEnergy
                         + heatedVolumeFlowIn
                         - thermalSource.getFlow() * stepTime)
-                        / (innerHeatMass + flowIn);
+                        / (mixingMass + flowIn);
             } else if (flowIn > 0.0 && thermalSource.getFlow() == 0.0) {
-                nextHeatEnergy = (innerHeatMass * heatEnergy
-                        + heatedVolumeFlowIn) / (innerHeatMass + flowIn);
+                nextHeatEnergy = (mixingMass * heatEnergy
+                        + heatedVolumeFlowIn) / (mixingMass + flowIn);
             } else if (flowIn == 0.0 && thermalSource.getFlow() != 0.0) {
-                nextHeatEnergy = (innerHeatMass * heatEnergy
+                nextHeatEnergy = (mixingMass * heatEnergy
                         - thermalSource.getFlow() * stepTime)
-                        / innerHeatMass;
+                        / mixingMass;
             } else {
                 nextHeatEnergy = heatEnergy;
             }

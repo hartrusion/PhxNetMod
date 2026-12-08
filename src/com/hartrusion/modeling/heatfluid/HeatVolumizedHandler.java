@@ -53,6 +53,7 @@ public class HeatVolumizedHandler extends HeatAbstractVolumizedHandler {
         double flow;
         double flowIn;
         double heatedVolumeFlowIn;
+        double mixingMass;
 
         // all updated flows leaving this element will get the temperature
         // assigned towards those nodes, resulting them in beeing updated.
@@ -96,8 +97,9 @@ public class HeatVolumizedHandler extends HeatAbstractVolumizedHandler {
             }
 
             if (flowIn > 0.0) {
-                nextTemperature = (innerThermalMass * temperature
-                        + heatedVolumeFlowIn) / (innerThermalMass + flowIn);
+                mixingMass = getMixingMass();
+                nextTemperature = (mixingMass * temperature
+                        + heatedVolumeFlowIn) / (mixingMass + flowIn);
             } else {
                 nextTemperature = temperature;
             }

@@ -42,7 +42,7 @@ public class PhasedVolumeSeparationHandler
 
     @Override
     public boolean doPhasedCalculation() {
-        double flow, heatedVolumeFlowIn, flowIn;
+        double flow, heatedVolumeFlowIn, flowIn, inflowMass, nextMixingMass;
         boolean didSomething = super.doPhasedCalculation();
         boolean flowPresent = false;
 
@@ -76,6 +76,7 @@ public class PhasedVolumeSeparationHandler
                 && allHeatEnergiesUpdated() && allFlowsUpdated()) {
             heatedVolumeFlowIn = 0.0;
             flowIn = 0.0;
+            inflowMass = 0.0;
             // sum up thermal energy going into element
             for (PhasedNode pn : phasedNodes) {
                 flow = pn.getFlow((AbstractElement) element);
@@ -87,14 +88,32 @@ public class PhasedVolumeSeparationHandler
                     continue;
                 }
                 flowIn = flowIn + flow * stepTime; // sum up flows
+                if (flow > 0.0) {
+                    inflowMass = inflowMass + flow * stepTime;
+                }
                 // and energ, in both directions
                 heatedVolumeFlowIn = heatedVolumeFlowIn + flow * stepTime
                         * (pn.getHeatEnergy((AbstractElement) element));
                 flowPresent = true;
             }
             if (flowPresent) {
-                nextHeatEnergy = (innerHeatMass * heatEnergy
-                        + heatedVolumeFlowIn) / (innerHeatMass + flowIn);
+                // As the out flows are part of the balance, the mass after
+                // this step can become zero or negative if more fluid leaves
+                // than is stored. The balance is therefore written as a change
+                // of the current heat energy, which is divided by the mixing
+                // mass after this step. As long as the out flow of this step
+                // does not exceed the stored mass, this is equal to the energy
+                // of the mixing mass and the flows, divided by the mixing mass
+                // and the flows. Otherwise, the mixing mass is limited to the
+                // static mass and the in flow of this step, because an out
+                // flow can only take the stored mass and a negative stored
+                // mass is ignored. This keeps the mixing stable for an empty
+                // element with a flow through it.
+                nextMixingMass = staticMass + Math.max(inflowMass,
+                        Math.max(0.0, innerHeatMass) + flowIn);
+                nextHeatEnergy = heatEnergy
+                        + (heatedVolumeFlowIn - flowIn * heatEnergy)
+                        / nextMixingMass;
             } else {
                 nextHeatEnergy = heatEnergy;
             }

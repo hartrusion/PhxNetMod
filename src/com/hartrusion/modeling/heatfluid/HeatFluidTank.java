@@ -25,7 +25,6 @@ package com.hartrusion.modeling.heatfluid;
 
 import com.hartrusion.modeling.general.GeneralNode;
 import com.hartrusion.modeling.PhysicalDomain;
-import com.hartrusion.modeling.exceptions.ModelErrorException;
 import com.hartrusion.modeling.general.SelfCapacitance;
 import com.hartrusion.modeling.general.VariableMassElement;
 import com.hartrusion.modeling.initial.AbstractIC;
@@ -77,10 +76,13 @@ import com.hartrusion.modeling.initial.HeatedEnerergyStorageIC;
  * </pre>
  *
  * <p>
- * Due to limitations of how heat fluids work, this tank must never be empty. It
- * could not implement a heat out fluid that way, so make sure your model will
- * never reach such a conditions (just implement an autoclosing valve or trigger
- * a pump trip).
+ * Due to limitations of how heat fluids work, this tank should never be empty,
+ * so make sure your model will never reach such a condition (just implement an
+ * autoclosing valve or trigger a pump trip). If it runs empty nevertheless,
+ * for example by an overshoot of the model, the mass and the hydrostatic
+ * pressure become negative. The heat handler then mixes the temperature only
+ * with the static mass, which is set with setStaticMass, so that the model
+ * keeps running in such exceptional states.
  *
  * @author Viktor Alexander Hartung
  */
@@ -92,6 +94,7 @@ public class HeatFluidTank extends SelfCapacitance implements HeatElement,
 
     public HeatFluidTank() {
         super(PhysicalDomain.HEATFLUID);
+        heatHandler.setStaticMass(1.0);
     }
 
     /**
@@ -119,6 +122,19 @@ public class HeatFluidTank extends SelfCapacitance implements HeatElement,
     }
 
 
+    /**
+     * Sets the static mass of the heat handler, which always takes part in
+     * the mixing of the temperature. The default value is 1 kg.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param staticMass Mass in kg
+     */
+    @Override
+    public void setStaticMass(double staticMass) {
+        heatHandler.setStaticMass(staticMass);
+    }
+
     @Override
     public void prepareCalculation() {
         super.prepareCalculation();
@@ -132,12 +148,6 @@ public class HeatFluidTank extends SelfCapacitance implements HeatElement,
         HeatNode tp;
 
         didSomething = super.doCalculation();
-
-        if (stateValuePrepared && nextStateValue < 0.0) {
-            // Such things can not be simulated.
-            throw new ModelErrorException("No negative state value allowed, "
-                    + "make sure your HeatFluidTank never runs empty!");
-        }
 
         // Add call for thermalhandler calculation
         didSomething = heatHandler.doThermalCalculation() || didSomething;

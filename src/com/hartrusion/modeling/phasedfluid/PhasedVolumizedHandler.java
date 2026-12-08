@@ -44,6 +44,7 @@ public class PhasedVolumizedHandler extends PhasedAbstractVolumizedHandler {
         double flow;
         double flowIn;
         double heatedVolumeFlowIn;
+        double mixingMass;
 
         // all updated flows leaving this element will get the heat energy
         // assigned towards those nodes, resulting them in being updated.
@@ -87,8 +88,9 @@ public class PhasedVolumizedHandler extends PhasedAbstractVolumizedHandler {
             }
 
             if (flowIn > 0.0) {
-                nextHeatEnergy = (innerHeatMass * heatEnergy
-                        + heatedVolumeFlowIn) / (innerHeatMass + flowIn);
+                mixingMass = getMixingMass();
+                nextHeatEnergy = (mixingMass * heatEnergy
+                        + heatedVolumeFlowIn) / (mixingMass + flowIn);
             } else {
                 nextHeatEnergy = heatEnergy;
             }

@@ -33,8 +33,11 @@ import com.hartrusion.modeling.general.GeneralNode;
  * The element still uses pressure as the state value but changes the way it is
  * calculated.
  * <p>
- * It is not allowed to completely fill or drain the fluid tank so there should
- * be some safety logic implemented on connected valves. As it uses the effort 
+ * It is not allowed to completely fill the fluid tank so there should be some
+ * safety logic implemented on connected valves. Draining the tank completely
+ * should also be avoided, but if the fluid mass becomes negative nevertheless,
+ * the pressure simply drops below the precharge pressure while the static mass
+ * keeps the temperature calculation alive. As it uses the effort 
  * as state value, its initial condition can be set either as pressure with the
  * setInitialEffort method or as mass with setInitialMass, which converts the
  * mass to the pressure by using the characteristic of the tank. Therefore,
@@ -87,11 +90,11 @@ public class HeatClosedFluidTank extends HeatFluidTank {
             // Add mass flows from node
             double nextMass = currentMass + flowSum * stepTime;
 
-            // check that this tank does neither run completely full nor empty
+            // An overfilled tank has no defined pressure, whereas a negative
+            // mass is accepted as the heat handler mixes the temperature
+            // with the static mass then.
             if (nextMass >= density * totalVolume) {
                 throw new ModelErrorException("Overfill occured");
-            } else if (nextMass < 0.0) {
-                throw new ModelErrorException("Fluid completely empty");
             }
 
             double nextPressure = getPressureForMass(nextMass);

@@ -30,6 +30,13 @@ package com.hartrusion.modeling.general;
  * initial value can be set, while the element calculates the mass for all
  * following steps from its flows. Elements that do not store the mass directly
  * convert it to their own state value, for example a hydrostatic pressure.
+ * <p>
+ * As the mass follows from the flows, an overshoot of the model, for example a
+ * valve that closes too slowly, can let the element run empty or even produce
+ * a negative mass. Such elements therefore have a static mass, which is always
+ * part of the mixing calculation of temperature or heat energy, whereas a
+ * negative stored mass is ignored by that calculation. This keeps the model
+ * running in such exceptional states at the cost of a calculation error.
  */
 public interface VariableMassElement extends MassedElement {
 
@@ -40,4 +47,17 @@ public interface VariableMassElement extends MassedElement {
      * @param mass Mass in kg
      */
     public void setInitialMass(double mass);
+
+    /**
+     * Sets the static mass, which is the minimum mass that always takes part
+     * in the mixing calculation of the temperature or the heat energy, even if
+     * the element is empty or the stored mass became negative. It does not
+     * change the stored mass which is returned by getMass. The default value
+     * is 1 kg, and zero disables it.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param staticMass Mass in kg
+     */
+    public void setStaticMass(double staticMass);
 }

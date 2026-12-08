@@ -90,6 +90,11 @@ import com.hartrusion.modeling.initial.PhasedExpandingExchangerIC;
  * the next calculation step can begin.</li>
  * <li>With the now available heat in value, the next specific heat of the
  * element itself can be calculated.
+ * </ul>
+ * The static mass of the abstract handler delays the change of the heat
+ * energy, but it does not contribute to the mass inside the element in terms
+ * of density or volume. It keeps the mixing calculation stable if the element
+ * runs empty or if the stored mass becomes negative.
  *
  * @author Viktor Alexander Hartung
  */
@@ -121,13 +126,6 @@ public class PhasedExpandingThermalVolumeHandler
      * m^3. Has to be set with initial conditions.
      */
     private double volume = 1.0;
-
-    /**
-     * Additional static mass to delay the heat energy transfer, does not
-     * contribute to the mass inside the element in terms of density or volume
-     * but helps to stabilize the model if the mass is getting too low or empty.
-     */
-    private double staticMass = 100;
 
     private double fullConductance, fullMass, emptyConductance, emptyMass;
 
@@ -179,11 +177,8 @@ public class PhasedExpandingThermalVolumeHandler
     @Override
     public void preparePhasedCalculation() {
         if (heatEnergyPrepared) {
-            if (nextInnerHeatMass < -1e-12) {
-                throw new ModelErrorException("Evaporator element gets "
-                        + "a negative mass value assigne by calculation, "
-                        + "this is impossible.");
-            }
+            // A negative mass is accepted here, as the static mass keeps the
+            // mixing calculation alive and ignores the negative part.
             innerHeatMass = nextInnerHeatMass;
             delayedInHeatEnergy = nextDelayedInHeatEnergy;
             nextDelayedInHeatEnergy = 0.0;
@@ -234,7 +229,9 @@ public class PhasedExpandingThermalVolumeHandler
         boolean thermalFlowZero = false;
         double density, massCapacity;
         double massOut, massIn;
-        double flow, flowIn, heatedMassFlowIn;
+        double flow, flowIn, heatedMassFlowIn, inflowMass;
+        double mixingMass = getMixingMass();
+        double nextMixingMass;
 
         if (heatEnergyPrepared) {
             return false; // nothing more to do
@@ -344,15 +341,15 @@ public class PhasedExpandingThermalVolumeHandler
             if (firstUpdatedNode.noHeatEnergy(aElement)
                     || firstUpdatedNode.getFlow(aElement) == 0.0) {
                 // no flow in forced (closed valves etc):
-                energyWithoutOutflow = ((innerHeatMass + staticMass) * heatEnergy
+                energyWithoutOutflow = (mixingMass * heatEnergy
                         - thermalSource.getFlow() * stepTime)
-                        / (innerHeatMass + staticMass); // divided by next mass;
+                        / mixingMass; // divided by next mass;
             } else {
-                energyWithoutOutflow = ((innerHeatMass + staticMass) * heatEnergy
+                energyWithoutOutflow = (mixingMass * heatEnergy
                         + firstUpdatedNode.getFlow(aElement) * stepTime
                         * firstUpdatedNode.getHeatEnergy(aElement)
                         - thermalSource.getFlow() * stepTime)
-                        / ((innerHeatMass + staticMass) // divided by next mass
+                        / (mixingMass // divided by next mass
                         + firstUpdatedNode.getFlow(aElement) * stepTime);
             }
 
@@ -387,7 +384,7 @@ public class PhasedExpandingThermalVolumeHandler
             } else {
                 nextDelayedInHeatEnergy = delayedInHeatEnergy + stepTime
                         * firstUpdatedNode.getFlow(aElement)
-                        / (innerHeatMass + staticMass)
+                        / mixingMass
                         * (firstUpdatedNode.getHeatEnergy()
                         - delayedInHeatEnergy);
             }
@@ -493,17 +490,31 @@ public class PhasedExpandingThermalVolumeHandler
             // sum up thermal energy going into element
             heatedMassFlowIn = 0.0;
             flowIn = 0.0;
+            inflowMass = 0.0;
             for (PhasedNode pn : phasedNodes) {
                 flow = pn.getFlow(aElement);
                 if (flow != 0.0 && !pn.noHeatEnergy(aElement)) {
                     flowIn = flowIn + flow * stepTime; // sum up
+                    if (flow > 0.0) {
+                        inflowMass = inflowMass + flow * stepTime;
+                    }
                     heatedMassFlowIn = heatedMassFlowIn + flow * stepTime
                             * (pn.getHeatEnergy((AbstractElement) element));
                 }
             }
-            nextHeatEnergy = (innerHeatMass * heatEnergy
-                    - thermalSource.getFlow() * stepTime
-                    + heatedMassFlowIn) / (innerHeatMass + flowIn);
+            // The out flow is part of the balance, so the balance is written
+            // as a change of the current heat energy, divided by the mixing
+            // mass after this step. As long as the out flow of this step does
+            // not exceed the stored mass, this is equal to the energy of the
+            // mixing mass and the flows, divided by the mixing mass and the
+            // flows. Otherwise, the mixing mass is limited to the static mass
+            // and the in flow of this step, as a negative stored mass is
+            // ignored, which keeps the mixing stable for an empty element.
+            nextMixingMass = staticMass + Math.max(inflowMass,
+                    Math.max(0.0, innerHeatMass) + flowIn);
+            nextHeatEnergy = heatEnergy
+                    + (heatedMassFlowIn - flowIn * heatEnergy
+                    - thermalSource.getFlow() * stepTime) / nextMixingMass;
 
             heatEnergyPrepared = true;
 
@@ -532,7 +543,7 @@ public class PhasedExpandingThermalVolumeHandler
             // Keep the delayed in heat energy model but there is no if around
             // it as we have no other special cases here.
             nextDelayedInHeatEnergy = delayedInHeatEnergy + stepTime
-                    * firstUpdatedNode.getFlow(aElement) / innerHeatMass
+                    * firstUpdatedNode.getFlow(aElement) / mixingMass
                     * (firstUpdatedNode.getHeatEnergy()
                     - delayedInHeatEnergy);
 
@@ -573,7 +584,7 @@ public class PhasedExpandingThermalVolumeHandler
             // become available on the node with the inFlow.
             // apply to the pt1 delay for the node with the in flow
             nextDelayedInHeatEnergy = delayedInHeatEnergy + stepTime
-                    * otherNode.getFlow(aElement) / innerHeatMass
+                    * otherNode.getFlow(aElement) / mixingMass
                     * (otherNode.getHeatEnergy() - delayedInHeatEnergy);
 
             // Now the heat energy can be calculated as it was possible in
@@ -583,18 +594,18 @@ public class PhasedExpandingThermalVolumeHandler
                 // it is nevertheless marked as noHeatEnergy state (some 1e-14
                 // flow value. 
                 energyWithoutOutflow
-                        = ((innerHeatMass + staticMass) * heatEnergy
+                        = (mixingMass * heatEnergy
                         - thermalSource.getFlow() * stepTime)
                         // divided by next mass
-                        / ((innerHeatMass + staticMass));
+                        / mixingMass;
             } else {
                 energyWithoutOutflow
-                        = ((innerHeatMass + staticMass) * heatEnergy
+                        = (mixingMass * heatEnergy
                         + otherNode.getFlow(aElement) * stepTime
                         * otherNode.getHeatEnergy(aElement)
                         - thermalSource.getFlow() * stepTime)
                         // divided by next mass
-                        / ((innerHeatMass + staticMass)
+                        / (mixingMass
                         + otherNode.getFlow(aElement) * stepTime);
             }
             
@@ -669,10 +680,6 @@ public class PhasedExpandingThermalVolumeHandler
 
     public void setVolume(double volume) {
         this.volume = volume;
-    }
-
-    public void setStaticMass(double mass) {
-        this.staticMass = mass;
     }
 
     /**
