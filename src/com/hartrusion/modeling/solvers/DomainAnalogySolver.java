@@ -26,19 +26,24 @@ package com.hartrusion.modeling.solvers;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import com.hartrusion.modeling.ElementType;
+import com.hartrusion.modeling.PhysicalDomain;
 import com.hartrusion.modeling.exceptions.ModelErrorException;
 import com.hartrusion.modeling.exceptions.NoFlowThroughException;
 import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.FlowThrough;
 import com.hartrusion.modeling.general.GeneralNode;
+import com.hartrusion.modeling.general.MassedElement;
 import com.hartrusion.modeling.general.OpenOrigin;
 import com.hartrusion.modeling.general.SelfCapacitance;
 import com.hartrusion.modeling.initial.AbstractIC;
@@ -202,6 +207,15 @@ public class DomainAnalogySolver {
      * numerical result of a solver. Built once during setup.
      */
     private final List<FlowThrough> flowThroughElements = new ArrayList<>();
+
+    /**
+     * All loops of the heat transporting networks in which a source can drive
+     * a flow back to itself without passing an element with mass. The solvers
+     * can not determine the temperature of such a circulating flow yet, so the
+     * loops are only collected here during setup to describe them. Built once
+     * during setup.
+     */
+    private final List<FlowLoop> flowLoops = new ArrayList<>();
 
     public void setString(String name) {
         this.name = name;
@@ -433,6 +447,22 @@ public class DomainAnalogySolver {
     }
 
     /**
+     * Returns the loops in which a source can drive a flow back to itself
+     * without passing an element with mass. The solvers can not determine the
+     * temperature of such a circulating flow yet, so that the elements of
+     * these loops and all elements behind them will stay without a full
+     * solution while a flow circulates. The list is only valid after
+     * addNetwork was called and is empty before.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     *
+     * @return unmodifiable list of the detected loops
+     */
+    public List<FlowLoop> getFlowLoops() {
+        return Collections.unmodifiableList(flowLoops);
+    }
+
+    /**
      * Traverses through a network, needs one node as a starting point. Calling
      * This will add the whole network to this Instance.
      *
@@ -601,6 +631,11 @@ public class DomainAnalogySolver {
             }
         }
 
+        // A flow that circulates through elements without mass has no
+        // temperature that the solvers could determine, so such loops are
+        // detected before the solvers are set up.
+        detectFlowLoops();
+
         // Iterate through all elements until they are all added to the transfer
         // subnets. Just search for an element that has to be part of such a
         // network and use it to start setting up the solver.
@@ -715,6 +750,276 @@ public class DomainAnalogySolver {
             }
         }
         return false;
+    }
+
+    /**
+     * Searches the heat transporting networks of the model for loops in which
+     * a source can drive a flow back to itself without passing an element with
+     * mass, and stores each of them as a FlowLoop.
+     * <p>
+     * The search works on a graph whose vertices are the nodes and whose edges
+     * are the massless two-node elements of the heat transporting networks, as
+     * described in isMasslessFlowPath. A source can drive a flow back to
+     * itself if its edge lies on a closed path of this graph. All edges that
+     * share a closed path with each other form a biconnected component of the
+     * graph, so that the component that contains a source consists of exactly
+     * those elements through which this source can circulate a flow. The
+     * components are determined with the algorithm of Hopcroft and Tarjan in
+     * a single depth-first search, which examines each node and each element
+     * only once, so that the effort only grows linearly with the size of the
+     * model. The search is iterative and not recursive, because a recursion
+     * along the long flow paths of a large model could overflow the call
+     * stack.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     */
+    private void detectFlowLoops() {
+        // The edges are numbered in the order of modelElements and the
+        // vertices in the order in which the edges reach them.
+        List<AbstractElement> edges = new ArrayList<>();
+        Map<GeneralNode, Integer> vertexOfNode = new IdentityHashMap<>();
+        List<List<Integer>> incidentEdges = new ArrayList<>();
+        for (AbstractElement e : modelElements) {
+            if (isMasslessFlowPath(e)) {
+                edges.add(e);
+            }
+        }
+        int[][] edgeVertices = new int[edges.size()][2];
+        for (int edge = 0; edge < edges.size(); edge++) {
+            for (int side = 0; side < 2; side++) {
+                GeneralNode node = edges.get(edge).getNode(side);
+                Integer vertex = vertexOfNode.get(node);
+                if (vertex == null) {
+                    vertex = incidentEdges.size();
+                    vertexOfNode.put(node, vertex);
+                    incidentEdges.add(new ArrayList<>());
+                }
+                edgeVertices[edge][side] = vertex;
+                incidentEdges.get(vertex).add(edge);
+            }
+        }
+
+        int vertexCount = incidentEdges.size();
+        // Order in which the search discovers the vertices, starting with 1,
+        // so that 0 marks a vertex that was not visited yet.
+        int[] discovery = new int[vertexCount];
+        // Lowest discovery value that the subtree of a vertex reaches with an
+        // edge that is not part of the search tree. A subtree that can not
+        // reach above its parent vertex closes a biconnected component.
+        int[] lowLink = new int[vertexCount];
+        // Edge through which the search reached the vertex, -1 for the root
+        // of a search tree. The search has to exclude the edge it came from
+        // and not the vertex, because two parallel elements between the same
+        // two nodes already form a loop.
+        int[] treeEdge = new int[vertexCount];
+        // Position in incidentEdges of the next edge that is examined, which
+        // replaces the local state of a recursive search.
+        int[] nextIncident = new int[vertexCount];
+        Deque<Integer> vertexStack = new ArrayDeque<>();
+        Deque<Integer> edgeStack = new ArrayDeque<>();
+        int discoveryCount = 0;
+        int vertex, edge, otherVertex, parentVertex;
+
+        for (int root = 0; root < vertexCount; root++) {
+            if (discovery[root] != 0) {
+                continue; // part of an already searched network
+            }
+            discoveryCount++;
+            discovery[root] = discoveryCount;
+            lowLink[root] = discoveryCount;
+            treeEdge[root] = -1;
+            vertexStack.push(root);
+            while (!vertexStack.isEmpty()) {
+                vertex = vertexStack.peek();
+                if (nextIncident[vertex] < incidentEdges.get(vertex).size()) {
+                    edge = incidentEdges.get(vertex).get(nextIncident[vertex]);
+                    nextIncident[vertex]++;
+                    if (edge == treeEdge[vertex]) {
+                        continue;
+                    }
+                    otherVertex = getOtherVertex(edgeVertices[edge], vertex);
+                    if (discovery[otherVertex] == 0) {
+                        edgeStack.push(edge);
+                        discoveryCount++;
+                        discovery[otherVertex] = discoveryCount;
+                        lowLink[otherVertex] = discoveryCount;
+                        treeEdge[otherVertex] = edge;
+                        vertexStack.push(otherVertex);
+                    } else if (discovery[otherVertex] < discovery[vertex]) {
+                        // The edge leads back to a vertex on the current
+                        // search path and closes a loop. An edge towards a
+                        // later discovered vertex was already examined from
+                        // the other side.
+                        edgeStack.push(edge);
+                        lowLink[vertex] = Math.min(lowLink[vertex],
+                                discovery[otherVertex]);
+                    }
+                } else {
+                    // All edges of the vertex are examined, so the search
+                    // returns to the vertex it came from.
+                    vertexStack.pop();
+                    if (treeEdge[vertex] < 0) {
+                        continue; // root of the search tree
+                    }
+                    parentVertex = getOtherVertex(
+                            edgeVertices[treeEdge[vertex]], vertex);
+                    lowLink[parentVertex] = Math.min(lowLink[parentVertex],
+                            lowLink[vertex]);
+                    if (lowLink[vertex] >= discovery[parentVertex]) {
+                        // The subtree can not reach above the parent vertex,
+                        // so all edges that were stacked since the tree edge
+                        // into the subtree form one biconnected component.
+                        List<Integer> component = new ArrayList<>();
+                        do {
+                            edge = edgeStack.pop();
+                            component.add(edge);
+                        } while (edge != treeEdge[vertex]);
+                        addFlowLoop(component, edges);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Stores a biconnected component that detectFlowLoops found as a FlowLoop
+     * if a source can drive a circulating flow through it. A component of a
+     * single element is no loop, and a component without a source can not
+     * drive a circulating flow, because the effort differences of dissipators
+     * along a closed path always sum up to zero, so that their flows can not
+     * all point in the same direction of the loop.
+     * <p>
+     * An exchanger inside such a loop makes the model invalid, because the
+     * temperature of the circulating flow would then depend on the solution
+     * of the exchanger in the same cycle, which the solvers can not provide.
+     * Exchangers are recognized by their coupled element, which connects them
+     * to the network on their other side. A loop without an exchanger could be
+     * solved later by assuming that a temperature which enters the loop is
+     * valid in the whole loop at once.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     *
+     * @param component Indices of the edges of the component.
+     * @param edges All edges of the search graph, which are elements.
+     */
+    private void addFlowLoop(List<Integer> component,
+            List<AbstractElement> edges) {
+        if (component.size() < 2) {
+            return;
+        }
+        // The edges are numbered in the order of modelElements, sorting them
+        // keeps the order of the model in the stored loop.
+        Collections.sort(component);
+        List<AbstractElement> loopElements = new ArrayList<>();
+        List<AbstractElement> sources = new ArrayList<>();
+        List<AbstractElement> exchangers = new ArrayList<>();
+        for (int edge : component) {
+            AbstractElement e = edges.get(edge);
+            loopElements.add(e);
+            if (e.getElementType() == ElementType.EFFORTSOURCE
+                    || e.getElementType() == ElementType.FLOWSOURCE) {
+                sources.add(e);
+            }
+            if (e.getCoupledElement() != null) {
+                exchangers.add(e);
+            }
+        }
+        if (sources.isEmpty()) {
+            return;
+        }
+        if (!exchangers.isEmpty()) {
+            LOGGER.log(Level.SEVERE, "The sources " + sources + " can "
+                    + "circulate a flow without mass through the exchangers "
+                    + exchangers + ".");
+            throw new ModelErrorException(
+                    "Massless loop with Exchanger detected");
+        }
+        FlowLoop loop = new FlowLoop();
+        for (AbstractElement e : loopElements) {
+            for (int idx = 0; idx < 2; idx++) {
+                if (!loop.containsNode(e.getNode(idx))) {
+                    loop.registerNode(e.getNode(idx));
+                }
+            }
+        }
+        for (AbstractElement e : loopElements) {
+            loop.registerElement(e);
+        }
+        flowLoops.add(loop);
+        LOGGER.log(Level.WARNING, "The sources " + sources + " can circulate "
+                + "a flow without mass through the elements " + loopElements
+                + ", the temperature of such a flow can not be determined.");
+    }
+
+    /**
+     * Checks whether an element is an edge of the graph that detectFlowLoops
+     * searches for loops, which means that it can carry a circulating flow of
+     * a heat transporting network without providing a temperature of its own.
+     * <p>
+     * Only elements between two nodes of the heat fluid, phased fluid or steam
+     * domain are edges, because only these domains transport a temperature or
+     * an energy with the flow. In the thermal domain, the temperature is the
+     * effort, which the linear solvers determine for any loop, and the
+     * hydraulic domain transports nothing. An element with mass is no edge, as
+     * it provides the temperature of its stored mass to its outflow without
+     * waiting for its inflow, so that it interrupts a loop. Origins have only
+     * one node and are therefore no edges, but their node stays part of the
+     * graph, because an origin only provides a temperature to the flow that
+     * leaves it and can not determine the temperature of a flow that
+     * circulates through its node.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     *
+     * @param e Element of the model.
+     * @return true if the element is an edge of the loop search graph.
+     */
+    private static boolean isMasslessFlowPath(AbstractElement e) {
+        if (e.getNumberOfNodes() != 2) {
+            return false;
+        }
+        if (e.getNode(0) == e.getNode(1)) {
+            return false; // connects no two different nodes
+        }
+        if (e instanceof MassedElement
+                || e.getElementType() == ElementType.CAPACTIANCE) {
+            return false;
+        }
+        return isHeatTransportingNode(e.getNode(0))
+                && isHeatTransportingNode(e.getNode(1));
+    }
+
+    /**
+     * Checks whether the flow at a node transports a temperature or an energy
+     * that the elements without mass pass on along the flow.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     *
+     * @param node Node of the model.
+     * @return true for nodes of the heat fluid, phased fluid and steam domain.
+     */
+    private static boolean isHeatTransportingNode(GeneralNode node) {
+        PhysicalDomain domain = node.getPhysicalDomain();
+        return domain == PhysicalDomain.HEATFLUID
+                || domain == PhysicalDomain.PHASEDFLUID
+                || domain == PhysicalDomain.STEAM;
+    }
+
+    /**
+     * Returns the vertex on the other side of an edge of the loop search
+     * graph. Edges between the same two vertices are excluded from the graph,
+     * so both vertices of an edge are always different.
+     * <p>
+     * LLM code generated with Claude Opus 5.5
+     *
+     * @param edgeVertices Both vertices of the edge.
+     * @param vertex Vertex on one side of the edge.
+     * @return Vertex on the other side of the edge.
+     */
+    private static int getOtherVertex(int[] edgeVertices, int vertex) {
+        if (edgeVertices[0] == vertex) {
+            return edgeVertices[1];
+        }
+        return edgeVertices[0];
     }
 
     /**
