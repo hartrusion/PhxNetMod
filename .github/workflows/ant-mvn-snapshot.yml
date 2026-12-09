@@ -1,6 +1,15 @@
 # Builds PhxNetMod with Ant and publishes the JAR as a rolling SNAPSHOT to GitHub Packages.
 # Dependencies are resolved from GitHub Packages at build time into lib/ (not stored in repo).
 # No pom.xml is stored in this repository - all Maven coordinates are declared inline.
+#
+# The workflow does not run Maven, because Maven loads its own plugins from Maven Central,
+# which rejects requests from the shared addresses of the GitHub runners with HTTP 429
+# (Too Many Requests) and thereby made the build fail. Since every artifact that this
+# workflow downloads or publishes lives in the Maven registry of GitHub Packages, plain HTTP
+# requests with curl replace Maven. They follow the Maven repository layout, so that Maven
+# and Gradle builds of other projects resolve the SNAPSHOT as before.
+#
+# LLM generated Code
 name: Github Packages Snapshot
 
 on:
@@ -19,8 +28,11 @@ permissions:
   packages: write
 
 env:
+  GROUP_ID: com.hartrusion
   ARTIFACT_ID: phxnetmod
   VERSION: 0.0.1-SNAPSHOT
+  # The utils library is the only compile dependency and has the group id com.hartrusion.
+  UTILS_VERSION: 0.0.1-SNAPSHOT
 
 jobs:
   build-and-publish:
@@ -34,54 +46,78 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          server-id: github
-          server-username: GITHUB_ACTOR
-          server-password: GITHUB_TOKEN
 
-      - name: Resolve dependencies into lib/
+      - name: Download utils SNAPSHOT from GitHub Packages into lib/
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p lib
-          cat > /tmp/deps-pom.xml << 'EOF'
-          <project xmlns="http://maven.apache.org/POM/4.0.0"
-                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
-                                       http://maven.apache.org/xsd/maven-4.0.0.xsd">
-            <modelVersion>4.0.0</modelVersion>
-            <groupId>com.hartrusion</groupId>
-            <artifactId>phxnetmod-build-helper</artifactId>
-            <version>0.0.1-SNAPSHOT</version>
-            <repositories>
-              <repository>
-                <id>github</id>
-                <url>https://maven.pkg.github.com/hartrusion/utils</url>
-              </repository>
-            </repositories>
-            <dependencies>
-              <dependency>
-                <groupId>com.hartrusion</groupId>
-                <artifactId>utils</artifactId>
-                <version>0.0.1-SNAPSHOT</version>
-              </dependency>
-            </dependencies>
-          </project>
-          EOF
-          mvn -f /tmp/deps-pom.xml dependency:copy-dependencies \
-            -DoutputDirectory=$GITHUB_WORKSPACE/lib \
-            -DincludeScope=compile
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version_url="https://maven.pkg.github.com/hartrusion/utils/com/hartrusion/utils/${UTILS_VERSION}"
+          metadata="${RUNNER_TEMP}/utils-maven-metadata.xml"
+          # The registry stores a SNAPSHOT under a file name in which the time stamp and the
+          # build number of its last upload replace the word SNAPSHOT, and only the version
+          # metadata tells which time stamp and build number these are.
+          curl -sSL --fail-with-body -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            -o "${metadata}" "${version_url}/maven-metadata.xml"
+          timestamp=$(sed -n 's:.*<timestamp>\([^<]*\)</timestamp>.*:\1:p' "${metadata}")
+          build_number=$(sed -n 's:.*<buildNumber>\([^<]*\)</buildNumber>.*:\1:p' "${metadata}")
+          if [ -z "${timestamp}" ] || [ -z "${build_number}" ]; then
+            echo "::error::The version metadata of utils ${UTILS_VERSION} names no snapshot."
+            cat "${metadata}"
+            exit 1
+          fi
+          file_version="${UTILS_VERSION%-SNAPSHOT}-${timestamp}-${build_number}"
+          echo "Downloading utils-${file_version}.jar"
+          curl -sSL --fail-with-body -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            -o "lib/utils-${UTILS_VERSION}.jar" "${version_url}/utils-${file_version}.jar"
+          ls -la lib
 
-      - name: Write ephemeral pom for dependency submission
-        run: cp /tmp/deps-pom.xml pom.xml
-
+      # The dependency graph of GitHub only shows dependencies that a build reports, and
+      # without a pom.xml no scanner of GitHub finds the utils library. A failed report
+      # does not stop the publication, because the graph is only informative.
       - name: Submit dependencies to GitHub Dependency Graph
-        uses: advanced-security/maven-dependency-submission-action@v4
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Remove ephemeral pom
-        if: always()
-        run: rm -f pom.xml
+        run: |
+          set -euo pipefail
+          snapshot="${RUNNER_TEMP}/dependency-snapshot.json"
+          jq -n \
+            --arg sha "${GITHUB_SHA}" \
+            --arg ref "${GITHUB_REF}" \
+            --arg correlator "${GITHUB_WORKFLOW}_${GITHUB_JOB}" \
+            --arg run_id "${GITHUB_RUN_ID}" \
+            --arg detector_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --arg scanned "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg purl "pkg:maven/com.hartrusion/utils@${UTILS_VERSION}" \
+            '{
+              version: 0,
+              sha: $sha,
+              ref: $ref,
+              job: { correlator: $correlator, id: $run_id },
+              detector: { name: "ant-mvn-snapshot", version: "1.0.0", url: $detector_url },
+              scanned: $scanned,
+              manifests: {
+                "ant-mvn-snapshot.yml": {
+                  name: "ant-mvn-snapshot.yml",
+                  file: { source_location: ".github/workflows/ant-mvn-snapshot.yml" },
+                  resolved: {
+                    "com.hartrusion:utils": {
+                      package_url: $purl,
+                      relationship: "direct",
+                      scope: "runtime"
+                    }
+                  }
+                }
+              }
+            }' > "${snapshot}"
+          curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            --data @"${snapshot}" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/dependency-graph/snapshots"
 
       - name: Build JAR with Ant
         run: |
@@ -91,16 +127,16 @@ jobs:
       - name: Delete existing SNAPSHOT version (clean redeploy)
         run: |
           PACKAGE_NAME="com.hartrusion.${{ env.ARTIFACT_ID }}"
-          
+
           # Alle Versionen zählen
           versions=$(curl -s \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/user/packages/maven/${PACKAGE_NAME}/versions")
-          
+
           total=$(echo "$versions" | jq '. | length')
           version_id=$(echo "$versions" | jq -r '.[] | select(.name == "${{ env.VERSION }}") | .id')
-          
+
           if [ -z "$version_id" ]; then
             echo "No existing ${{ env.VERSION }} found, nothing to delete."
           elif [ "$total" -le 1 ]; then
@@ -119,17 +155,109 @@ jobs:
             echo "Version deleted."
           fi
 
+      # Maven deployed a SNAPSHOT as a JAR and a POM whose file names carry a UTC time stamp
+      # and a build number instead of the word SNAPSHOT, followed by the version metadata,
+      # which points consumers to these two files, and by the artifact metadata, which lists
+      # the versions of the package. This step uploads the same files in the same order with
+      # HTTP PUT, each with an MD5 and a SHA-1 checksum file, because Maven consumers warn
+      # about missing checksums.
       - name: Publish to GitHub Packages
-        run: |
-          mvn deploy:deploy-file \
-            -Dfile=build/jar/${{ env.ARTIFACT_ID }}-${{ env.VERSION }}.jar \
-            -DgroupId=com.hartrusion \
-            -DartifactId=${{ env.ARTIFACT_ID }} \
-            -Dversion=${{ env.VERSION }} \
-            -Dpackaging=jar \
-            -DrepositoryId=github \
-            -Durl=https://maven.pkg.github.com/${{ github.repository_owner }}/${{ env.ARTIFACT_ID }} \
-            -DgeneratePom=true \
-            -DupdateReleaseInfo=false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY_URL: https://maven.pkg.github.com/${{ github.repository_owner }}/${{ env.ARTIFACT_ID }}
+        run: |
+          set -euo pipefail
+          staging="${RUNNER_TEMP}/deploy"
+          mkdir -p "${staging}"
+          artifact_path="${GROUP_ID//.//}/${ARTIFACT_ID}"
+          version_path="${artifact_path}/${VERSION}"
+          # The build number stays 1, because the previous step removed the old SNAPSHOT
+          # and the time stamp alone already gives every upload its own file names.
+          timestamp=$(date -u +%Y%m%d.%H%M%S)
+          last_updated="${timestamp/./}"
+          file_version="${VERSION%-SNAPSHOT}-${timestamp}-1"
+          jar_name="${ARTIFACT_ID}-${file_version}.jar"
+          pom_name="${ARTIFACT_ID}-${file_version}.pom"
+
+          cp "build/jar/${ARTIFACT_ID}-${VERSION}.jar" "${staging}/${jar_name}"
+
+          cat > "${staging}/${pom_name}" << EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>${GROUP_ID}</groupId>
+            <artifactId>${ARTIFACT_ID}</artifactId>
+            <version>${VERSION}</version>
+          </project>
+          EOF
+
+          cat > "${staging}/version-maven-metadata.xml" << EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <metadata modelVersion="1.1.0">
+            <groupId>${GROUP_ID}</groupId>
+            <artifactId>${ARTIFACT_ID}</artifactId>
+            <version>${VERSION}</version>
+            <versioning>
+              <snapshot>
+                <timestamp>${timestamp}</timestamp>
+                <buildNumber>1</buildNumber>
+              </snapshot>
+              <lastUpdated>${last_updated}</lastUpdated>
+              <snapshotVersions>
+                <snapshotVersion>
+                  <extension>jar</extension>
+                  <value>${file_version}</value>
+                  <updated>${last_updated}</updated>
+                </snapshotVersion>
+                <snapshotVersion>
+                  <extension>pom</extension>
+                  <value>${file_version}</value>
+                  <updated>${last_updated}</updated>
+                </snapshotVersion>
+              </snapshotVersions>
+            </versioning>
+          </metadata>
+          EOF
+
+          # The artifact metadata lists every version of the package, so the versions that
+          # the registry already holds stay in the list next to the published one.
+          known_versions=$(curl -sSL -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+            "${REPOSITORY_URL}/${artifact_path}/maven-metadata.xml" 2>/dev/null \
+            | sed -n 's:.*<version>\([^<]*\)</version>.*:\1:p' || true)
+          version_elements=$(printf '%s\n%s\n' "${known_versions}" "${VERSION}" \
+            | sed '/^$/d' | sort -V -u | sed 's:.*:      <version>&</version>:')
+
+          cat > "${staging}/artifact-maven-metadata.xml" << EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <metadata>
+            <groupId>${GROUP_ID}</groupId>
+            <artifactId>${ARTIFACT_ID}</artifactId>
+            <versioning>
+              <latest>${VERSION}</latest>
+              <versions>
+          ${version_elements}
+              </versions>
+              <lastUpdated>${last_updated}</lastUpdated>
+            </versioning>
+          </metadata>
+          EOF
+
+          # Uploads a file and its MD5 and SHA-1 checksum files to the given repository path.
+          upload_with_checksums() {
+            local file="$1"
+            local target="$2"
+            md5sum "${file}" | cut -d ' ' -f 1 > "${file}.md5"
+            sha1sum "${file}" | cut -d ' ' -f 1 > "${file}.sha1"
+            for suffix in "" ".md5" ".sha1"; do
+              echo "Uploading ${target}${suffix}"
+              curl -sS --fail-with-body -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" \
+                --upload-file "${file}${suffix}" "${REPOSITORY_URL}/${target}${suffix}"
+            done
+          }
+
+          upload_with_checksums "${staging}/${jar_name}" "${version_path}/${jar_name}"
+          upload_with_checksums "${staging}/${pom_name}" "${version_path}/${pom_name}"
+          upload_with_checksums "${staging}/version-maven-metadata.xml" "${version_path}/maven-metadata.xml"
+          upload_with_checksums "${staging}/artifact-maven-metadata.xml" "${artifact_path}/maven-metadata.xml"
