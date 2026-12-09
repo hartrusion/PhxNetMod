@@ -55,12 +55,13 @@ import org.testng.annotations.Test;
  * the bypass from the outlet to the inlet of the running booster pump.
  *
  * <pre>
- *                                              bypassValve
- *                               +-----------------[X]-----------------+
- *                               |                                     |
- *     _|_ -------o--- feedPump ---o------------ boosterPump ----------o----[R]----o---- _|_
- *   source    source          boosterIn                          boosterOut  outlet  sink  sink
- *   Origin     Node             Node                                Node  Resistance Node Origin
+ *                         bypassValve
+ *   source            +-------[X]---------+             sink
+ *   Node              |                   |             Node
+ *    o--- feedPump ---o--- boosterPump ---o----[R]--------o
+ *   _|_            boosterIn        boosterOut  outlet   _|_ 
+ *  source            Node              Node   Resistance  sink 
+ *  Origin                                                 Origin
  * </pre>
  * <p>
  * Both pumps have a total head of 3e5 Pa and two valves of 500 Pa s/kg each,
