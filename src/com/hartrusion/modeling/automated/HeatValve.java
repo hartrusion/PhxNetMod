@@ -77,6 +77,28 @@ public class HeatValve extends BaseAutomatedValve implements Runnable {
         valve.setAdvancedCharacteristic(flowOpen, effort, resistance);
     }
 
+    /**
+     * Sets the advanced characteristic with an exponent, so that the flow in
+     * the system that is defined by effort and resistance follows
+     * flowOpen * (opening / 100)^exponent. An exponent of 1 is the same as
+     * the linear advanced characteristic, while larger exponents let a valve
+     * in series to other valves reduce the flow in its middle range.
+     *
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param flowOpen Desired flow on maximum open position.
+     * @param effort Effort that is between the valve and the resistance.
+     * @param resistance Resistance of a system that this valve is connected to.
+     * Note that this is NOT the valves resistance.
+     * @param exponent Exponent of the flow over the opening, must be positive.
+     */
+    public void initCharacteristicAdvanced(double flowOpen,
+            double effort, double resistance, double exponent) {
+        valve.setAdvancedCharacteristic(flowOpen, effort, resistance,
+                exponent);
+    }
+
     public void initOpening(double opening) {
         valve.setOpening(opening);
         swControl.forceOutputValue(opening);

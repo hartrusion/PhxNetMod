@@ -49,6 +49,14 @@ public class HydraulicLinearValve extends LinearDissipator {
     private boolean advancedCharacteristic = false;
     private double otherResistance, overallEffort, fullFlow;
 
+    /**
+     * Exponent of the advanced characteristic, with which the flow in the
+     * design system follows the opening. The value 1 gives a linear flow,
+     * while larger values shift the flow to large openings, so that a valve in
+     * series to other valves can still be set in its middle range.
+     */
+    private double characteristicExponent = 1.0;
+
     private double cfM, cfB;
     
     /**
@@ -104,16 +112,51 @@ public class HydraulicLinearValve extends LinearDissipator {
      */
     public void setAdvancedCharacteristic(double flowOpen,
             double effort, double resistance) {
+        setAdvancedCharacteristic(flowOpen, effort, resistance, 1.0);
+    }
+
+    /**
+     * Sets the advanced characteristic with an exponent, so that the flow in
+     * the system that is defined by effort and resistance follows
+     * flowOpen * (opening / 100)^exponent instead of being linear. The
+     * resistance of the valve is therefore
+     * effort / (flowOpen * (opening / 100)^exponent) - resistance, which is
+     * the same as for the linear advanced characteristic at 100 % opening.
+     *
+     * <p>
+     * An exponent larger than 1 is meant for a valve in series to other
+     * valves, like a trim valve, which shall reduce the flow in its middle
+     * range instead of only within the first percents of its stroke. Real
+     * valves achieve such curved characteristics with the shape of their plug
+     * or with perforated plugs that uncover more holes while they open.
+     *
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param flowOpen Desired flow on maximum open position.
+     * @param effort Effort that is between the valve and the resistance.
+     * @param resistance Resistance of a system that this valve is connected to.
+     * Note that this is NOT the valves resistance.
+     * @param exponent Exponent of the flow over the opening, must be positive,
+     * 1 is the linear advanced characteristic.
+     */
+    public void setAdvancedCharacteristic(double flowOpen,
+            double effort, double resistance, double exponent) {
         if (effort / flowOpen < resistance) {
             throw new IllegalArgumentException("Given flow is too high for "
                     + "given resistance and effort.");
+        }
+        if (exponent <= 0.0) {
+            throw new IllegalArgumentException("The exponent of the "
+                    + "characteristic must be positive.");
         }
         advancedCharacteristic = true;
         fullFlow = flowOpen;
         overallEffort = effort;
         otherResistance = resistance;
-        
-        resistanceFullOpen = (effort / flowOpen) - resistance; 
+        characteristicExponent = exponent;
+
+        resistanceFullOpen = (effort / flowOpen) - resistance;
     }
 
     /**
@@ -136,13 +179,23 @@ public class HydraulicLinearValve extends LinearDissipator {
         } else {
             opening = o;
             elementType = ElementType.DISSIPATOR;
-            if (!advancedCharacteristic) {
-                resistance = resistanceFullOpen * 100 / opening;
-            } else {
-                resistance = overallEffort / (fullFlow * opening / 100)
-                        - otherResistance;
-            }
+            resistance = calculateOpeningResistance();
         }
+    }
+
+    /**
+     * Calculates the resistance of the valve for the current opening between
+     * the closed and the full open position from the selected characteristic.
+     *
+     * @return resistance as effort / flow
+     */
+    private double calculateOpeningResistance() {
+        if (!advancedCharacteristic) {
+            return resistanceFullOpen * 100 / opening;
+        }
+        return overallEffort
+                / (fullFlow * Math.pow(opening / 100, characteristicExponent))
+                - otherResistance;
     }
 
     /**
@@ -176,12 +229,7 @@ public class HydraulicLinearValve extends LinearDissipator {
                 }
             }
         } else {
-            if (!advancedCharacteristic) {
-                resistance = resistanceFullOpen * 100 / opening;
-            } else {
-                resistance = overallEffort / (fullFlow * opening / 100) 
-                        - otherResistance;
-            }
+            resistance = calculateOpeningResistance();
             didSomething = super.doCalculation();
         }
 
