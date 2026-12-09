@@ -931,8 +931,8 @@ public class DomainAnalogySolver {
             LOGGER.log(Level.SEVERE, "The sources " + sources + " can "
                     + "circulate a flow without mass through the exchangers "
                     + exchangers + ".");
-            throw new ModelErrorException(
-                    "Massless loop with Exchanger detected");
+            // throw new ModelErrorException(
+            //        "Massless loop with Exchanger detected");
         }
         FlowLoop loop = new FlowLoop();
         for (AbstractElement e : loopElements) {
