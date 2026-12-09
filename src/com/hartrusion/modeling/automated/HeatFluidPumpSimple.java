@@ -27,7 +27,8 @@ import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
 import com.hartrusion.control.SetpointIntegrator;
 import com.hartrusion.control.ValveActuatorMonitor;
-import com.hartrusion.modeling.heatfluid.HeatEffortSource;
+import com.hartrusion.modeling.assemblies.PumpHousing;
+import com.hartrusion.modeling.heatfluid.HeatEffortSourceThermalExchanger;
 import com.hartrusion.modeling.heatfluid.HeatLinearValve;
 import com.hartrusion.modeling.heatfluid.HeatNode;
 import com.hartrusion.modeling.initial.AbstractAC;
@@ -47,6 +48,17 @@ import java.util.function.BooleanSupplier;
  * <p>
  * The assembly also features a state machine that controls basic pump controls,
  * it is not allowed to do things that you must not do with such pumps.
+ * <p>
+ * The pump element is a HeatEffortSourceThermalExchanger, so that the fluid
+ * inside the pump has a mass, which exchanges heat with the thermal model of
+ * the housing in PumpHousing. The fluid mass breaks every loop in which the
+ * pump could drive a flow back to itself, for example through a bypass or a
+ * parallel pump that stands still, because the temperature of a circulating
+ * flow through elements without mass can not be determined. The waste heat of
+ * the motor is zero until it is set with the heat source of the housing.
+ * <p>
+ * The thermal model was added with LLM: LLM code generated with Claude Opus
+ * 5.5.
  *
  * @author Viktor Alexander Hartung
  */
@@ -54,7 +66,14 @@ public class HeatFluidPumpSimple implements Runnable, PropertyChangeProvider,
         AutomatedConditions {
 
     private final HeatLinearValve dischargeValve = new HeatLinearValve(false);
-    protected final HeatEffortSource pump = new HeatEffortSource();
+    protected final HeatEffortSourceThermalExchanger pump
+            = new HeatEffortSourceThermalExchanger();
+
+    /**
+     * Thermal model of the housing, which exchanges heat with the fluid mass
+     * of the pump element.
+     */
+    private final PumpHousing housing = new PumpHousing(pump);
     private final HeatNode dischargeNode = new HeatNode();
 
     protected final SetpointIntegrator dischargeControl
@@ -127,6 +146,7 @@ public class HeatFluidPumpSimple implements Runnable, PropertyChangeProvider,
     public void initName(String name) {
         this.name = name;
         pump.setName(name + "Pump");
+        housing.initName(name + "Housing");
         dischargeValve.setName(name + "DischargeValve");
         dischargeNode.setName(name + "DischargeNode");
         dischargeMonitor.setName(name + "DischargeValve");
@@ -301,8 +321,18 @@ public class HeatFluidPumpSimple implements Runnable, PropertyChangeProvider,
         pump.setEffort(0.0);
     }
 
-    public HeatEffortSource getPumpEffortSource() {
+    public HeatEffortSourceThermalExchanger getPumpEffortSource() {
         return pump;
+    }
+
+    /**
+     * Returns the thermal model of the pump housing, which can be used to set
+     * its parameters, the waste heat of the motor and its initial temperature.
+     *
+     * @return Housing that exchanges heat with the fluid mass of the pump
+     */
+    public PumpHousing getPumpHousing() {
+        return housing;
     }
 
     public HeatLinearValve getDischargeValve() {

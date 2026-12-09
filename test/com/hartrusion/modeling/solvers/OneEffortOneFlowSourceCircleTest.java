@@ -86,8 +86,9 @@ public class OneEffortOneFlowSourceCircleTest {
 
         /**
          * Builds the network in the element order and orientation of the
-         * subnet dump of the wall exchanger, or with both sources connected
-         * the other way round if reversed is set.
+         * subnet dump of the former wall exchanger of the pumps, whose heat
+         * source the pump housing connects in the same way, or with both
+         * sources connected the other way round if reversed is set.
          */
         CircleNetwork(double effort, double flow, boolean reversed) {
             gnd.setName("Zero");

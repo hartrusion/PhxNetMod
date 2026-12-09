@@ -23,10 +23,11 @@
  */
 package com.hartrusion.modeling.solvers;
 
+import com.hartrusion.modeling.assemblies.HeatExchangerNoMass;
 import com.hartrusion.modeling.automated.HeatFluidPump;
 import com.hartrusion.modeling.exceptions.ModelErrorException;
+import com.hartrusion.modeling.heatfluid.HeatEffortSource;
 import com.hartrusion.modeling.heatfluid.HeatLinearValve;
-import com.hartrusion.modeling.heatfluid.HeatNoMassWallExchanger;
 import com.hartrusion.modeling.heatfluid.HeatNode;
 import com.hartrusion.modeling.heatfluid.HeatOrigin;
 import com.hartrusion.modeling.heatfluid.HeatSimpleFlowResistance;
@@ -44,14 +45,17 @@ import org.testng.annotations.Test;
  * topology of the network, so the tests only call addNetwork and do not
  * calculate anything.
  * <p>
- * All tests use the arrangement of MasslessCirculationTest, in which a feed
+ * All tests use the arrangement of PumpBypassCirculationTest, in which a feed
  * pump pumps the fluid from the source origin to the inlet of a booster pump,
  * which pumps it further through an outlet resistance into the sink origin.
- * Each test adds a different path in parallel to the booster pump before the
- * solver is set up, so that the booster pump can drive a flow back to itself
- * depending on that path. Each HeatFluidPump consists of a suction valve, an
- * effort source and a discharge valve with two inner nodes, so the loop of
- * the booster pump with one bypass valve has four elements and four nodes.
+ * The feed pump is a HeatFluidPump, whose pump element contains a fluid mass.
+ * The booster pump is built from a HeatEffortSource without mass between a
+ * suction valve and a discharge valve, as the pump assemblies were built
+ * before they got a fluid mass, because the detection is only needed for
+ * sources without mass, such as the effort sources of hydrostatic heads. Each
+ * test adds a different path in parallel to one of the pumps before the
+ * solver is set up, so that the booster pump with one bypass valve forms a
+ * loop of four elements and four nodes.
  *
  * <pre>
  *                     parallel path (bypass)
@@ -73,7 +77,11 @@ public class FlowLoopDetectionTest {
     private HeatNode sourceNode;
     private HeatFluidPump feedPump;
     private HeatNode boosterInNode;
-    private HeatFluidPump boosterPump;
+    private HeatLinearValve boosterSuctionValve;
+    private HeatNode boosterSuctionNode;
+    private HeatEffortSource boosterSource;
+    private HeatNode boosterDischargeNode;
+    private HeatLinearValve boosterDischargeValve;
     private HeatNode boosterOutNode;
     private HeatSimpleFlowResistance outletResistance;
     private HeatNode sinkNode;
@@ -91,7 +99,11 @@ public class FlowLoopDetectionTest {
         sourceNode = new HeatNode();
         feedPump = new HeatFluidPump();
         boosterInNode = new HeatNode();
-        boosterPump = new HeatFluidPump();
+        boosterSuctionValve = new HeatLinearValve(false);
+        boosterSuctionNode = new HeatNode();
+        boosterSource = new HeatEffortSource();
+        boosterDischargeNode = new HeatNode();
+        boosterDischargeValve = new HeatLinearValve(false);
         boosterOutNode = new HeatNode();
         outletResistance = new HeatSimpleFlowResistance();
         sinkNode = new HeatNode();
@@ -102,7 +114,11 @@ public class FlowLoopDetectionTest {
         sourceNode.setName("SourceNode");
         feedPump.initName("FeedPump");
         boosterInNode.setName("BoosterInNode");
-        boosterPump.initName("BoosterPump");
+        boosterSuctionValve.setName("BoosterSuctionValve");
+        boosterSuctionNode.setName("BoosterSuctionNode");
+        boosterSource.setName("BoosterSource");
+        boosterDischargeNode.setName("BoosterDischargeNode");
+        boosterDischargeValve.setName("BoosterDischargeValve");
         boosterOutNode.setName("BoosterOutNode");
         outletResistance.setName("OutletResistance");
         sinkNode.setName("SinkNode");
@@ -111,15 +127,20 @@ public class FlowLoopDetectionTest {
         sourceOrigin.connectTo(sourceNode);
         feedPump.getSuctionValve().connectTo(sourceNode);
         feedPump.getDischargeValve().connectTo(boosterInNode);
-        boosterPump.getSuctionValve().connectTo(boosterInNode);
-        boosterPump.getDischargeValve().connectTo(boosterOutNode);
+        boosterSuctionValve.connectBetween(boosterInNode, boosterSuctionNode);
+        boosterSource.connectBetween(boosterSuctionNode, boosterDischargeNode);
+        boosterDischargeValve.connectBetween(boosterDischargeNode,
+                boosterOutNode);
         outletResistance.connectBetween(boosterOutNode, sinkNode);
         sinkOrigin.connectTo(sinkNode);
     }
 
     /**
-     * Without a path in parallel to the booster pump, no pump can drive a
-     * flow back to itself, so no loop must be detected.
+     * Without a path in parallel to a pump, no pump can drive a flow back to
+     * itself, so no loop must be detected. The housing of the feed pump
+     * contains a heat source in parallel to a dissipator, which is a closed
+     * path through a source as well, but the thermal domain transports no
+     * temperature with its flow and must not form a loop.
      */
     @Test
     public void testNoLoopWithoutBypass() {
@@ -131,9 +152,9 @@ public class FlowLoopDetectionTest {
 
     /**
      * A bypass valve in parallel to the booster pump forms a loop that
-     * contains the booster pump with its valves and the bypass valve, whereas
-     * the feed pump and the outlet resistance only lead into and out of the
-     * loop and must not be part of it.
+     * contains the effort source of the booster pump with its valves and the
+     * bypass valve, whereas the feed pump and the outlet resistance only lead
+     * into and out of the loop and must not be part of it.
      */
     @Test
     public void testBypassFormsLoop() {
@@ -147,8 +168,9 @@ public class FlowLoopDetectionTest {
         FlowLoop loop = solver.getFlowLoops().get(0);
         assertEquals(loop.getElementCount(), 4);
         assertEquals(loop.getNodeCount(), 4);
-        assertTrue(loop.containsElement(boosterPump.getSuctionValve()));
-        assertTrue(loop.containsElement(boosterPump.getDischargeValve()));
+        assertTrue(loop.containsElement(boosterSuctionValve));
+        assertTrue(loop.containsElement(boosterSource));
+        assertTrue(loop.containsElement(boosterDischargeValve));
         assertTrue(loop.containsElement(bypassValve));
         assertTrue(loop.containsNode(boosterInNode));
         assertTrue(loop.containsNode(boosterOutNode));
@@ -206,6 +228,22 @@ public class FlowLoopDetectionTest {
     }
 
     /**
+     * A bypass valve in parallel to the feed pump closes a path through the
+     * pump element of the HeatFluidPump, whose fluid mass gives its stored
+     * temperature to the circulating flow, so no loop must be detected.
+     */
+    @Test
+    public void testPumpWithMassFormsNoLoop() {
+        System.out.println("testPumpWithMassFormsNoLoop");
+        HeatLinearValve bypassValve = new HeatLinearValve(false);
+        bypassValve.setName("FeedBypassValve");
+        bypassValve.connectBetween(boosterInNode, sourceNode);
+        solver.addNetwork(sourceNode);
+
+        assertTrue(solver.getFlowLoops().isEmpty());
+    }
+
+    /**
      * An exchanger without mass in the bypass would make the temperature of
      * the circulating flow depend on the exchanger, which the solvers can not
      * determine, so the setup must be rejected with an exception.
@@ -215,13 +253,12 @@ public class FlowLoopDetectionTest {
         System.out.println("testExchangerInLoopThrowsException");
         HeatLinearValve bypassValve = new HeatLinearValve(false);
         HeatNode bypassNode = new HeatNode();
-        HeatNoMassWallExchanger bypassExchanger
-                = new HeatNoMassWallExchanger();
+        HeatExchangerNoMass bypassExchanger = createCooledExchanger();
         bypassValve.setName("BypassValve");
         bypassNode.setName("BypassNode");
-        bypassExchanger.setName("BypassExchanger");
         bypassValve.connectBetween(boosterOutNode, bypassNode);
-        bypassExchanger.connectBetween(bypassNode, boosterInNode);
+        bypassExchanger.getPrimarySide().connectBetween(
+                bypassNode, boosterInNode);
 
         ModelErrorException exception = expectThrows(
                 ModelErrorException.class,
@@ -232,30 +269,53 @@ public class FlowLoopDetectionTest {
 
     /**
      * An exchanger without mass that only leads out of the loop is not part
-     * of the circulating flow and must be accepted. The thermal network of the
-     * wall exchanger contains a heat source in parallel to a dissipator, which
-     * is a closed path through a source as well, but the thermal domain
-     * transports no temperature with its flow and must not form a loop.
+     * of the circulating flow and must be accepted, so that the loop of the
+     * booster pump is stored without the exchanger.
      */
     @Test
     public void testExchangerOutsideLoopIsAccepted() {
         System.out.println("testExchangerOutsideLoopIsAccepted");
         HeatLinearValve bypassValve = new HeatLinearValve(false);
-        HeatNoMassWallExchanger drainExchanger = new HeatNoMassWallExchanger();
+        HeatExchangerNoMass drainExchanger = createCooledExchanger();
         HeatNode drainNode = new HeatNode();
         HeatOrigin drainOrigin = new HeatOrigin();
         bypassValve.setName("BypassValve");
-        drainExchanger.setName("DrainExchanger");
         drainNode.setName("DrainNode");
         drainOrigin.setName("DrainOrigin");
         bypassValve.connectBetween(boosterOutNode, boosterInNode);
-        drainExchanger.connectBetween(boosterOutNode, drainNode);
+        drainExchanger.getPrimarySide().connectBetween(
+                boosterOutNode, drainNode);
         drainOrigin.connectTo(drainNode);
         solver.addNetwork(sourceNode);
 
         assertEquals(solver.getFlowLoops().size(), 1);
         FlowLoop loop = solver.getFlowLoops().get(0);
         assertEquals(loop.getElementCount(), 4);
-        assertFalse(loop.containsElement(drainExchanger));
+        assertFalse(loop.containsElement(drainExchanger.getPrimarySide()));
+    }
+
+    /**
+     * Creates a heat exchanger without mass whose secondary side is already
+     * connected between two origins, which provide a cooling flow. The primary
+     * side is left unconnected for the test.
+     *
+     * @return Exchanger with a connected secondary side
+     */
+    private HeatExchangerNoMass createCooledExchanger() {
+        HeatExchangerNoMass exchanger = new HeatExchangerNoMass();
+        HeatOrigin coolantInOrigin = new HeatOrigin();
+        HeatOrigin coolantOutOrigin = new HeatOrigin();
+        HeatNode coolantInNode = new HeatNode();
+        HeatNode coolantOutNode = new HeatNode();
+        exchanger.initName("Test");
+        coolantInOrigin.setName("CoolantInOrigin");
+        coolantOutOrigin.setName("CoolantOutOrigin");
+        coolantInNode.setName("CoolantInNode");
+        coolantOutNode.setName("CoolantOutNode");
+        coolantInOrigin.connectTo(coolantInNode);
+        coolantOutOrigin.connectTo(coolantOutNode);
+        exchanger.getSecondarySide().connectBetween(
+                coolantInNode, coolantOutNode);
+        return exchanger;
     }
 }

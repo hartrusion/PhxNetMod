@@ -50,8 +50,8 @@ import java.util.List;
  * nodes therefore forms a sub network of its own, in which the TransferSubnet
  * replaces one boundary by the closed origin gnd and the other boundary by the
  * effort source u. This happens for example with the heat source of the
- * HeatNoMassWallExchanger, which heats the wall capacitance from the node of
- * the ambient origin. Without this solver, the TransferSubnet would set up a
+ * PumpHousing, which heats the wall capacitance from the node of the ambient
+ * origin. Without this solver, the TransferSubnet would set up a
  * NodalAnalysis for each of these networks, although the solution is already
  * known from the elements themselves.
  * <p>

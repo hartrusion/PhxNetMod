@@ -796,7 +796,7 @@ public class TransferSubnet extends LinearNetwork {
             } else if (OneEffortOneFlowSourceCircle.isSolveableBySolver(
                     nodes, elements)) {
                 // A flow source between two forced boundaries, as the heat
-                // source of a wall exchanger between ambient and wall.
+                // source of a pump housing between ambient and wall.
                 dedicatedSolver = new OneEffortOneFlowSourceCircle(
                         nodes, elements);
             } else if (NodalAnalysis.isSolvableByNodalAnalysis(nodes, elements,
