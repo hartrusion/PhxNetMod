@@ -30,7 +30,24 @@ package com.hartrusion.control;
  * @author Viktor Alexander Hartung
  */
 public enum ValveState {
+    /**
+     * Usually below 5 % of valve position
+     */
     CLOSED,
+    
+    /**
+     * Usually above 95 % of valve position
+     */
     OPEN,
-    INTERMEDIATE
+    
+    /**
+     * Valve is between the OPEN and CLOSED set range
+     */
+    INTERMEDIATE,
+    
+    /**
+     * Not available and closed, can simulate an error. Not used for safe 
+     * closed state.
+     */
+    OFFLINE 
 }
