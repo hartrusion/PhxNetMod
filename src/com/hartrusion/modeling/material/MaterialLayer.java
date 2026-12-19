@@ -208,6 +208,26 @@ public final class MaterialLayer {
     }
 
     /**
+     * Defines the part of the concentration of the content that the flow
+     * leaving an element through one of its nodes has, like the steam outlet
+     * of a steam drum. The material that is held back stays in the element.
+     *
+     * @param element Element with a MaterialElementMassSplitter assigned.
+     * @param node Node of the element.
+     * @param materialName Unique name of the material.
+     * @param fraction Fraction between 0.0 and 1.0.
+     */
+    public static void setOutflowFraction(AbstractElement element,
+            GeneralNode node, String materialName, double fraction) {
+        if (!(element.getMaterialElement()
+                instanceof MaterialElementMassSplitter splitter)) {
+            throw new ModelErrorException("Element " + element.toString()
+                    + " has no material splitter assigned.");
+        }
+        splitter.setOutflowFraction(node, materialName, fraction);
+    }
+
+    /**
      * Defines the highest concentration of a material for the flow that
      * leaves an element through one of its nodes, like the steam outlet of a
      * steam drum. The material that is held back stays in the element.

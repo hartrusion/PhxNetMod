@@ -36,14 +36,23 @@ import java.util.Arrays;
  * PhasedClosedSteamedReservoir instead of a MaterialElementMass.
  *
  * <p>
- * For each node and material, an outflow limit can be defined, which is the
- * highest concentration that a flow leaving the element through this node can
- * have. If the content has a higher concentration, the flow leaves with the
- * limit and the remaining material stays inside the element, which enriches
- * the content over time. Without a defined limit, a flow leaves with the
- * concentration of the content like with the MaterialElementMass.
+ * For each node and material, an outflow fraction and an outflow limit can be
+ * defined. The fraction is the part of the concentration of the content that a
+ * flow leaving the element through this node has, like the moisture that steam
+ * carries out of a drum, and the limit is the highest concentration that this
+ * flow can have. If both are defined, the lower concentration is used. The
+ * remaining material stays inside the element, which enriches the content over
+ * time. Without a fraction and a limit, a flow leaves with the concentration
+ * of the content like with the MaterialElementMass.
  */
 public class MaterialElementMassSplitter extends MaterialElementMass {
+
+    /**
+     * Part of the concentration of the content that a flow leaving the element
+     * has, between 0.0 and 1.0 and indexed as [node][material] with the node
+     * index of the element. The default of 1.0 does not separate anything.
+     */
+    private final double[][] outflowFraction;
 
     /**
      * Highest concentration of each material for a flow leaving the element,
@@ -61,6 +70,7 @@ public class MaterialElementMassSplitter extends MaterialElementMass {
 
     public MaterialElementMassSplitter(AbstractElement element) {
         super(element);
+        outflowFraction = new double[materialNodes.length][0];
         outflowLimit = new double[materialNodes.length][0];
         limitedConcentration = new double[materialNodes.length][0];
     }
@@ -72,11 +82,34 @@ public class MaterialElementMassSplitter extends MaterialElementMass {
         }
         int count = getMaterialCount();
         for (int idx = 0; idx < outflowLimit.length; idx++) {
+            outflowFraction[idx] = Arrays.copyOf(outflowFraction[idx], count);
+            outflowFraction[idx][count - 1] = 1.0;
             outflowLimit[idx] = Arrays.copyOf(outflowLimit[idx], count);
             outflowLimit[idx][count - 1] = Double.POSITIVE_INFINITY;
             limitedConcentration[idx] = new double[count];
         }
         return true;
+    }
+
+    /**
+     * Defines the part of the concentration of the content that the flow
+     * leaving the element through the given node has. Values outside of 0.0 to
+     * 1.0 are limited to that range, because a flow can not leave with more
+     * material than the content has.
+     *
+     * @param node Node of the element, like the steam outlet of a drum.
+     * @param materialName Unique name of the material.
+     * @param fraction Fraction between 0.0 and 1.0.
+     */
+    public void setOutflowFraction(GeneralNode node, String materialName,
+            double fraction) {
+        outflowFraction[getNodeIndex(node)][getMaterialIndex(materialName)]
+                = Math.max(0.0, Math.min(1.0, fraction));
+    }
+
+    public double getOutflowFraction(GeneralNode node, String materialName) {
+        return outflowFraction[getNodeIndex(node)][getMaterialIndex(
+                materialName)];
     }
 
     /**
@@ -117,8 +150,8 @@ public class MaterialElementMassSplitter extends MaterialElementMass {
     }
 
     /**
-     * Returns the concentrations of the content, limited by the outflow
-     * limits of the node.
+     * Returns the concentrations of the content, reduced by the outflow
+     * fractions and limited by the outflow limits of the node.
      *
      * @param idx Index of the node on the element.
      * @return Concentration of each material of the outflow.
@@ -127,7 +160,8 @@ public class MaterialElementMassSplitter extends MaterialElementMass {
     protected double[] getOutflowConcentrations(int idx) {
         double[] content = super.getOutflowConcentrations(idx);
         for (int mdx = 0; mdx < content.length; mdx++) {
-            limitedConcentration[idx][mdx] = Math.min(content[mdx],
+            limitedConcentration[idx][mdx] = Math.min(
+                    outflowFraction[idx][mdx] * content[mdx],
                     outflowLimit[idx][mdx]);
         }
         return limitedConcentration[idx];

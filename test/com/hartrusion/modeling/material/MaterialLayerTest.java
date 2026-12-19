@@ -596,18 +596,24 @@ public class MaterialLayerTest {
         MaterialLayer.setOutflowLimit(drum, steam, SALT, 0.1);
         assertEquals(((MaterialElementMassSplitter) drum.getMaterialElement())
                 .getOutflowLimit(steam, SALT), 0.1, 0.0);
+        MaterialLayer.setOutflowFraction(drum, steam, SALT, 0.001);
+        assertEquals(((MaterialElementMassSplitter) drum.getMaterialElement())
+                .getOutflowFraction(steam, SALT), 0.001, 0.0);
         assertThrows(ModelErrorException.class, ()
                 -> MaterialLayer.setOutflowLimit(rOut, nOut, SALT, 0.1));
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.setOutflowFraction(rOut, nOut, SALT, 0.1));
     }
 
     /**
      * A tank with an inflow of 5.0 with 4.0 and an outflow of 5.0 through a
      * node limited to 0.25 lets the outflow leave with 0.25, while the held
      * back material stays in the tank. Without a limit, the result is the
-     * same as for a plain mass element.
+     * same as for a plain mass element. A fraction lets the outflow follow the
+     * content, and with both, the lower concentration is used.
      */
     @Test
-    public void testSplitterLimitsOutflow() {
+    public void testSplitterSeparatesOutflow() {
         OpenOrigin src = new OpenOrigin(PhysicalDomain.HYDRAULIC);
         OpenOrigin snk = new OpenOrigin(PhysicalDomain.HYDRAULIC);
         LinearDissipator rIn = new LinearDissipator(PhysicalDomain.HYDRAULIC);
@@ -669,6 +675,28 @@ public class MaterialLayerTest {
         tankSolver.prepareCalculation();
         expected = (100.0 * start + 5.0 * 4.0) / (100.0 + 5.0);
         assertEquals(splitter.getConcentration(SALT), expected, 1e-6);
+
+        // With a fraction of the content.
+        splitter.setOutflowFraction(n3, SALT, 0.1);
+        start = splitter.getConcentration(SALT);
+        tankSolver.doCalculation();
+        assertEquals(MaterialLayer.getConcentration(n3, SALT), 0.1 * start,
+                1e-12);
+        tankSolver.prepareCalculation();
+        expected = (100.0 * start + 5.0 * 4.0 + 5.0 * 0.9 * start)
+                / (100.0 + 5.0);
+        assertEquals(splitter.getConcentration(SALT), expected, 1e-6);
+
+        // The limit is below the fraction first and above it afterwards.
+        splitter.setOutflowLimit(n3, SALT, 0.01);
+        tankSolver.doCalculation();
+        assertEquals(MaterialLayer.getConcentration(n3, SALT), 0.01, 1e-12);
+        tankSolver.prepareCalculation();
+        splitter.setOutflowLimit(n3, SALT, 0.9);
+        start = splitter.getConcentration(SALT);
+        tankSolver.doCalculation();
+        assertEquals(MaterialLayer.getConcentration(n3, SALT), 0.1 * start,
+                1e-12);
     }
 
     /**

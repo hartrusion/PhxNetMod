@@ -55,9 +55,9 @@
  *
  * <p>
  * A PhasedClosedSteamedReservoir, which is a steam drum, gets a
- * MaterialElementMassSplitter, where the highest concentration of a material
- * can be limited for the flow leaving through a defined node, like the steam
- * outlet. The material that is held back stays in the drum and enriches it.
+ * MaterialElementMassSplitter, where the flow leaving through a defined node,
+ * like the steam outlet, can be restricted to a fraction of the concentration
+ * of the content and to a highest concentration. The material that is held back stays in the drum and enriches it.
  *
  * <p>
  * A material can be given a half-life with MaterialLayer.setHalfLife, which
