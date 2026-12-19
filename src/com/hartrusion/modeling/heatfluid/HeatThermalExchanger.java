@@ -209,12 +209,14 @@ public class HeatThermalExchanger extends HeatPassive
         EnergyStorageIC ic = new EnergyStorageIC();
         ic.setElementName(toString());
         ic.setStateValue(heatHandler.getTemperature());
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         heatHandler.setInitialTemperature(((EnergyStorageIC) ic).getStateValue());
     }
 }

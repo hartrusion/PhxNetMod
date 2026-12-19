@@ -57,11 +57,18 @@
  * A PhasedClosedSteamedReservoir, which is a steam drum, gets a
  * MaterialElementMassSplitter, where the flow leaving through a defined node,
  * like the steam outlet, can be restricted to a fraction of the concentration
- * of the content and to a highest concentration. The material that is held back stays in the drum and enriches it.
+ * of the content and to a highest concentration. The material that is held
+ * back stays in the drum and enriches it.
  *
  * <p>
  * A material can be given a half-life with MaterialLayer.setHalfLife, which
  * makes it decay towards zero in every element with a content, independent of
  * the flows through that element.
+ *
+ * <p>
+ * The concentrations in the elements with a content are saved and loaded
+ * together with the initial conditions of these elements, where they are
+ * attached as an AbstractMaterialIC. The manipulations, the outflow fractions
+ * and limits and the half-life are a configuration and are not saved.
  */
 package com.hartrusion.modeling.material;

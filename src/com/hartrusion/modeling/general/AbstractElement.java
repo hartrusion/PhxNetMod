@@ -328,6 +328,39 @@ public abstract class AbstractElement implements CalculationStep,
     }
 
     /**
+     * Attaches the state of the materials to the initial condition of this
+     * element. Every getState implementation has to call this, so that the
+     * materials are saved together with the element without the solver knowing
+     * about them.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param ic Initial condition object that was created by the element.
+     */
+    protected void saveMaterialState(AbstractIC ic) {
+        if (materialElement != null) {
+            ic.setMaterialIC(materialElement.getState());
+        }
+    }
+
+    /**
+     * Passes the state of the materials from the initial condition to the
+     * material element. Every setInitialCondition implementation has to call
+     * this. Nothing happens if the initial condition has no materials or if
+     * the element has none, because a network without materials can be started
+     * from the state of a network that has them.
+     * <p>
+     * LLM code generated with Claude Opus 5.5.
+     *
+     * @param ic Initial condition object that belongs to this element.
+     */
+    protected void loadMaterialState(AbstractIC ic) {
+        if (materialElement != null && ic.getMaterialIC() != null) {
+            materialElement.setInitialCondition(ic.getMaterialIC());
+        }
+    }
+
+    /**
      * Determine weather an element has a linear behavior so it can be solved
      * with the provided linear solvers. Method is intended to be overridden by
      * non-linear elements and return false to identify nonlinear behavior.

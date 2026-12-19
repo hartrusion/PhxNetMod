@@ -26,6 +26,7 @@ package com.hartrusion.modeling.material;
 import com.hartrusion.modeling.exceptions.ModelErrorException;
 import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.GeneralNode;
+import com.hartrusion.modeling.initial.AbstractMaterialIC;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -217,6 +218,29 @@ public abstract class MaterialElement {
      * @return true if something was calculated.
      */
     protected abstract boolean calculateElementConcentrations();
+
+    /**
+     * Generates the initial condition from the current state of the materials.
+     * Only material elements that hold material over time have one, which is
+     * why there is none by default.
+     *
+     * @return New initial condition or null if there is no state to save.
+     */
+    public AbstractMaterialIC getState() {
+        return null;
+    }
+
+    /**
+     * Sets the materials to the state of the given initial condition, which is
+     * cast to the type that the getState method of the subclass creates.
+     *
+     * @param ic Initial condition of the materials.
+     * @throws ModelErrorException if the element has no state.
+     */
+    public void setInitialCondition(AbstractMaterialIC ic) {
+        throw new ModelErrorException("Material element of "
+                + element.toString() + " has no state to set.");
+    }
 
     /**
      * Returns whether all concentrations of the element for the current run

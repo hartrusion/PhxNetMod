@@ -350,12 +350,14 @@ public class PhasedClosedSteamedReservoir extends SelfCapacitance
             ic.setPreviousPressure(((PhasedThermalVolumeHandler) phasedHandler)
                     .getPreviousPressure());
         }
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         PhasedPressurizedEnergyStorageIC cIc
                 = // cast to expected type
                 (PhasedPressurizedEnergyStorageIC) ic;

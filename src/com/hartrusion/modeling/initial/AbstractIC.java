@@ -41,12 +41,26 @@ public class AbstractIC implements java.io.Serializable {
      */
     String elementName;
 
+    /**
+     * Initial condition of the materials inside the element, which is null if
+     * the element has no materials that need to be saved.
+     */
+    private AbstractMaterialIC materialIC;
+
     public String getElementName() {
         return elementName;
     }
 
     public void setElementName(String elementName) {
         this.elementName = elementName;
+    }
+
+    public AbstractMaterialIC getMaterialIC() {
+        return materialIC;
+    }
+
+    public void setMaterialIC(AbstractMaterialIC materialIC) {
+        this.materialIC = materialIC;
     }
     
     public String toString() {

@@ -204,12 +204,14 @@ public class HeatFluidTank extends SelfCapacitance implements HeatElement,
         ic.setElementName(toString());
         ic.setStateValue(stateValue);
         ic.setTemperature(heatHandler.getTemperature());
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         stateValue
                 = ((HeatedEnerergyStorageIC) ic).getStateValue();
         stateValuePrepared = false;

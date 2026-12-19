@@ -82,12 +82,14 @@ public class PhasedVolumizedFlowResistance extends PhasedAbstractFlowResistance
         PhasedEnergyStorageIC ic = new PhasedEnergyStorageIC();
         ic.setElementName(toString());
         ic.setHeatEnergy(phasedHandler.getHeatEnergy());
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         PhasedEnergyStorageIC cIc = (PhasedEnergyStorageIC) ic;
         phasedHandler.setInitialHeatEnergy(cIc.getHeatEnergy());
     }

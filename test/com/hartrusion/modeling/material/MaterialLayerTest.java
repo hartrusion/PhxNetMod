@@ -26,20 +26,36 @@ package com.hartrusion.modeling.material;
 import com.hartrusion.modeling.PhysicalDomain;
 import com.hartrusion.modeling.assemblies.HeatExchanger;
 import com.hartrusion.modeling.exceptions.ModelErrorException;
+import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.FlowSource;
 import com.hartrusion.modeling.general.GeneralNode;
 import com.hartrusion.modeling.general.LinearDissipator;
 import com.hartrusion.modeling.general.OpenOrigin;
 import com.hartrusion.modeling.general.SelfCapacitance;
+import com.hartrusion.modeling.heatfluid.HeatEffortSourceThermalExchanger;
 import com.hartrusion.modeling.heatfluid.HeatFlowSource;
+import com.hartrusion.modeling.heatfluid.HeatFluidTank;
 import com.hartrusion.modeling.heatfluid.HeatNode;
 import com.hartrusion.modeling.heatfluid.HeatOrigin;
+import com.hartrusion.modeling.heatfluid.HeatThermalExchanger;
 import com.hartrusion.modeling.heatfluid.HeatVolumizedFlowResistance;
+import com.hartrusion.modeling.initial.AbstractIC;
+import com.hartrusion.modeling.initial.EnergyStorageIC;
+import com.hartrusion.modeling.initial.InitialConditions;
 import com.hartrusion.modeling.phasedfluid.PhasedClosedSteamedReservoir;
+import com.hartrusion.modeling.phasedfluid.PhasedExpandingThermalExchanger;
 import com.hartrusion.modeling.phasedfluid.PhasedNode;
+import com.hartrusion.modeling.phasedfluid.PhasedThermalExchanger;
+import com.hartrusion.modeling.phasedfluid.PhasedVolumizedFlowResistance;
 import com.hartrusion.modeling.phasedfluid.Water;
 import com.hartrusion.modeling.solvers.DomainAnalogySolver;
 import com.hartrusion.util.SimpleLogOut;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import static org.testng.Assert.*;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.BeforeMethod;
@@ -745,6 +761,99 @@ public class MaterialLayerTest {
         pipeSolver.prepareCalculation();
         double expected = (100.0 * 1.0 + inflow * 4.0) / (100.0 + inflow);
         assertEquals(pipeMaterial.getConcentration(SALT), expected, 1e-9);
+    }
+
+    /**
+     * The concentrations of all materials are part of the state that the
+     * solver saves, survive the serialization and are restored in another
+     * network of the same structure.
+     */
+    @Test
+    public void testStateIsSavedAndRestored() throws Exception {
+        buildTank(10.0);
+        MaterialLayer.add("iron", nTank);
+        MaterialLayer.setInitialConcentration(tank, "iron", 7.0);
+        runTankCycle();
+        double salt = prepareAndGetTankConcentration();
+        double iron = tankMaterial.getConcentration("iron");
+        assertTrue(salt > 1.0);
+        assertTrue(iron < 7.0);
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream oos = new ObjectOutputStream(bytes)) {
+            oos.writeObject(new ArrayList<>(
+                    tankSolver.getCurrentNetworkCondition()));
+        }
+        List<AbstractIC> saved = new ArrayList<>();
+        try (ObjectInputStream ois = new ObjectInputStream(
+                new ByteArrayInputStream(bytes.toByteArray()))) {
+            for (Object ic : (List<?>) ois.readObject()) {
+                saved.add((AbstractIC) ic);
+            }
+        }
+
+        buildTank(10.0);
+        MaterialLayer.add("iron", nTank);
+        runTankCycle(); // a calculated value must not overwrite the state
+        tankSolver.setNetworkInitialCondition(saved);
+        assertEquals(prepareAndGetTankConcentration(), salt, 0.0);
+        assertEquals(tankMaterial.getConcentration("iron"), iron, 0.0);
+    }
+
+    /**
+     * A network without materials can be started from the state of a network
+     * with materials, and a state without materials does not change the
+     * concentrations of a network with materials.
+     */
+    @Test
+    public void testStateWithAndWithoutMaterials() {
+        SelfCapacitance plainTank
+                = new SelfCapacitance(PhysicalDomain.HYDRAULIC);
+        plainTank.setName("tank");
+        plainTank.setInitialEffort(3.0);
+        AbstractIC plainState = plainTank.getState();
+        assertNull(plainState.getMaterialIC());
+
+        buildTank(0.0);
+        tank.setInitialCondition(plainState);
+        assertEquals(((EnergyStorageIC) tank.getState()).getStateValue(), 3.0,
+                0.0);
+        assertEquals(tankMaterial.getConcentration(SALT), 1.0, 0.0);
+
+        assertNotNull(tank.getState().getMaterialIC());
+        plainTank.setInitialEffort(0.0);
+        plainTank.setInitialCondition(tank.getState());
+        assertEquals(((EnergyStorageIC) plainTank.getState()).getStateValue(),
+                3.0, 0.0);
+    }
+
+    /**
+     * Every element type with a fluid mass attaches its materials to its own
+     * initial condition and restores them from it.
+     */
+    @Test
+    public void testStateOfAllMassedElements() {
+        List<AbstractElement> elements = List.of(
+                new HeatEffortSourceThermalExchanger(),
+                new HeatFluidTank(),
+                new HeatThermalExchanger(),
+                new HeatVolumizedFlowResistance(),
+                new PhasedClosedSteamedReservoir(Water.INSTANCE),
+                new PhasedExpandingThermalExchanger(Water.INSTANCE),
+                new PhasedThermalExchanger(Water.INSTANCE),
+                new PhasedVolumizedFlowResistance(Water.INSTANCE));
+        for (AbstractElement e : elements) {
+            e.setName("massed");
+            MaterialElementMass mem = new MaterialElementMass(e);
+            mem.addMaterial(SALT);
+            mem.setConcentration(SALT, 2.5);
+            e.setMaterialElement(mem);
+            AbstractIC state = ((InitialConditions) e).getState();
+            mem.setConcentration(SALT, 0.0);
+            ((InitialConditions) e).setInitialCondition(state);
+            assertEquals(mem.getConcentration(SALT), 2.5, 0.0,
+                    e.getClass().getSimpleName());
+        }
     }
 
     /**

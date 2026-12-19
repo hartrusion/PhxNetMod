@@ -278,12 +278,14 @@ public class HeatEffortSourceThermalExchanger extends EffortSource
         TemperatureIC ic = new TemperatureIC();
         ic.setElementName(toString());
         ic.setTemperature(heatHandler.getTemperature());
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         heatHandler.setInitialTemperature(
                 ((TemperatureIC) ic).getTemperature());
     }

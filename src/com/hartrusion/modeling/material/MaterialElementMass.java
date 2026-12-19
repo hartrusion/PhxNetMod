@@ -25,7 +25,10 @@ package com.hartrusion.modeling.material;
 
 import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.MassedElement;
+import com.hartrusion.modeling.initial.AbstractMaterialIC;
+import com.hartrusion.modeling.initial.MaterialMassIC;
 import java.util.Arrays;
+import java.util.Map;
 
 /**
  * Material part of an element with an own content, like a tank, a reservoir
@@ -343,6 +346,23 @@ public class MaterialElementMass extends MaterialElement {
 
     public double getConcentration(String materialName) {
         return concentration[getMaterialIndex(materialName)];
+    }
+
+    @Override
+    public AbstractMaterialIC getState() {
+        MaterialMassIC ic = new MaterialMassIC();
+        for (int mdx = 0; mdx < concentration.length; mdx++) {
+            ic.setConcentration(materialNames.get(mdx), concentration[mdx]);
+        }
+        return ic;
+    }
+
+    @Override
+    public void setInitialCondition(AbstractMaterialIC ic) {
+        for (Map.Entry<String, Double> entry
+                : ((MaterialMassIC) ic).getConcentrations().entrySet()) {
+            setConcentration(entry.getKey(), entry.getValue());
+        }
     }
 
     /**

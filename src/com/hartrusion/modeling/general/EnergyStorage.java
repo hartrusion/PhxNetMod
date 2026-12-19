@@ -89,12 +89,14 @@ abstract class EnergyStorage extends AbstractElement
         EnergyStorageIC ic = new EnergyStorageIC();
         ic.setElementName(toString());
         ic.setStateValue(stateValue);
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         stateValue = ((EnergyStorageIC) ic).getStateValue();
         nextStateValue = stateValue;
     }

@@ -347,12 +347,14 @@ public class PhasedExpandingThermalExchanger extends AbstractElement
         PhasedExpandingExchangerIC ic = new PhasedExpandingExchangerIC();
         ic.setElementName(toString());
         phasedHandler.writeToIcStateObject(ic);
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         phasedHandler.applyIcState((PhasedExpandingExchangerIC) ic);
     }
 

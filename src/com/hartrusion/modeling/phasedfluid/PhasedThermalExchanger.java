@@ -318,12 +318,14 @@ public class PhasedThermalExchanger extends FlowThrough
         ic.setElementName(toString());
         ic.setHeatEnergy(phasedHandler.getHeatEnergy());
         ic.setPreviousPressure(phasedHandler.getPreviousPressure());
+        saveMaterialState(ic);
         return ic;
     }
 
     @Override
     public void setInitialCondition(AbstractIC ic) {
         checkInitialConditionName(ic);
+        loadMaterialState(ic);
         PhasedPressurizedIC cIc = (PhasedPressurizedIC) ic;
         phasedHandler.setInitialHeatEnergy(cIc.getHeatEnergy());
         phasedHandler.setPreviousPressure(cIc.getPreviousPressure());
