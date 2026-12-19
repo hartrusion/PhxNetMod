@@ -34,9 +34,9 @@ import java.util.Arrays;
  * the temperature: All outflows leave the element with the concentration of
  * the content, and the concentration of the content for the next run is
  * calculated from the content mass and the inflow of the current run, which
- * delays the transport through the element by one time step. An active
- * material manipulation adds its virtual flow with the target concentration
- * to the inflow of a material, which also works without any real inflow.
+ * delays the transport through the element by one time step. The content can be
+ * changed by virtual flows and feeds, which are mixed in like additional
+ * inflows and also work without any real inflow.
  *
  * <p>
  * A material can decay with a half-life, which reduces its concentration in
@@ -87,6 +87,19 @@ public class MaterialElementMass extends MaterialElement {
     private double[] retainedAmount = new double[0];
 
     /**
+     * Amount of each material that the admixtures carry in the current run. It
+     * is kept as a field only to avoid an allocation on each run and stays zero
+     * without admixtures.
+     */
+    private double[] admixedAmount = new double[0];
+
+    /**
+     * Mass that the virtual flows of each material add to the mixture in the
+     * current run, which is kept as a field like admixedAmount.
+     */
+    private double[] admixedMass = new double[0];
+
+    /**
      * Half-life of each material in seconds, where a value of zero or below
      * means that the material does not decay, which is the default.
      */
@@ -125,12 +138,29 @@ public class MaterialElementMass extends MaterialElement {
         nextConcentration = MaterialNode.extendArray(nextConcentration,
                 getMaterialCount());
         retainedAmount = new double[getMaterialCount()];
+        admixedAmount = new double[getMaterialCount()];
+        admixedMass = new double[getMaterialCount()];
         halfLife = MaterialNode.extendArray(halfLife, getMaterialCount());
         return true;
     }
 
+    /**
+     * Adds a feed, which adds a constant amount of material per second to the
+     * content and has no effect until its rate is set.
+     *
+     * @param materialName Unique name of the material.
+     * @return The new manipulation, which is used to set its values.
+     */
+    public MaterialFeed addFeed(String materialName) {
+        MaterialFeed feed = new MaterialFeed(materialName,
+                getMaterialIndex(materialName));
+        admixtures.add(feed);
+        return feed;
+    }
+
     @Override
     public void prepareMaterialCalculation() {
+        super.prepareMaterialCalculation();
         if (concentrationPrepared) {
             System.arraycopy(nextConcentration, 0, concentration, 0,
                     concentration.length);
@@ -200,20 +230,31 @@ public class MaterialElementMass extends MaterialElement {
                         * (concentration[mdx] - outflowConcentration[mdx]);
             }
         }
-        double manipulationAmount;
+        if (!admixtures.isEmpty()) {
+            sumAdmixtures();
+        }
         for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
-            manipulationAmount = getActiveManipulationFlow(mdx) * stepTime;
             if (contentMass > 0.0
-                    && (inflowAmount + manipulationAmount > 0.0
+                    && (inflowAmount + admixedMass[mdx] > 0.0
+                    || admixedAmount[mdx] != 0.0
                     || retainedAmount[mdx] != 0.0)) {
                 nextConcentration[mdx] = (nextConcentration[mdx]
-                        + manipulationAmount * getManipulationTarget(mdx)
-                        + retainedAmount[mdx])
-                        / (contentMass + inflowAmount + manipulationAmount);
+                        + admixedAmount[mdx] + retainedAmount[mdx])
+                        / (contentMass + inflowAmount + admixedMass[mdx]);
             } else {
                 // No mass to mix with or nothing flows in, keep the value.
                 nextConcentration[mdx] = concentration[mdx];
             }
+        }
+        // The exchange rates are calculated before the decay, which is not
+        // caused by the admixtures. Nothing is exchanged without a mass.
+        if (contentMass > 0.0) {
+            for (MaterialAdmixture admixture : admixtures) {
+                admixture.updateExchangeRate(
+                        nextConcentration[admixture.getMaterialIndex()]);
+            }
+        }
+        for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
             if (contentMass > 0.0 && halfLife[mdx] > 0.0) {
                 nextConcentration[mdx] = nextConcentration[mdx]
                         * Math.exp(-LN2 * stepTime / halfLife[mdx]);
@@ -221,6 +262,22 @@ public class MaterialElementMass extends MaterialElement {
         }
         concentrationPrepared = true;
         return true;
+    }
+
+    /**
+     * Sums up the amount and the virtual mass of all admixtures for each
+     * material in the current run.
+     */
+    private void sumAdmixtures() {
+        Arrays.fill(admixedAmount, 0.0);
+        Arrays.fill(admixedMass, 0.0);
+        for (MaterialAdmixture admixture : admixtures) {
+            int mdx = admixture.getMaterialIndex();
+            admixedAmount[mdx] = admixedAmount[mdx]
+                    + admixture.getActiveAmount() * stepTime;
+            admixedMass[mdx] = admixedMass[mdx]
+                    + admixture.getActiveFlow() * stepTime;
+        }
     }
 
     /**

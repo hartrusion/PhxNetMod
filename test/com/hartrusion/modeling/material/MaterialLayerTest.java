@@ -70,6 +70,13 @@ public class MaterialLayerTest {
     private GeneralNode nA, nB, nMix, nOut;
     private DomainAnalogySolver solver;
 
+    // Tank with a mass of 100 kg and a concentration of 1.0, see buildTank.
+    private OpenOrigin tankSource;
+    private SelfCapacitance tank;
+    private GeneralNode nTank;
+    private MaterialElementMass tankMaterial;
+    private DomainAnalogySolver tankSolver;
+
     @BeforeClass
     public static void setUpClass() throws Exception {
         // Keep Log out clean during test run
@@ -117,6 +124,54 @@ public class MaterialLayerTest {
     private void runCycle() {
         solver.prepareCalculation();
         solver.doCalculation();
+    }
+
+    /**
+     * Creates a separate network of a tank that is connected to a source with a
+     * concentration of 4.0 through a resistor and calculated with a step time
+     * of 1 s. The pressure in the tank starts at zero.
+     *
+     * @param sourceEffort Effort of the source, zero for no flow.
+     */
+    private void buildTank(double sourceEffort) {
+        LinearDissipator r = new LinearDissipator(PhysicalDomain.HYDRAULIC);
+        GeneralNode n1 = new GeneralNode(PhysicalDomain.HYDRAULIC);
+        tankSource = new OpenOrigin(PhysicalDomain.HYDRAULIC);
+        tank = new SelfCapacitance(PhysicalDomain.HYDRAULIC);
+        nTank = new GeneralNode(PhysicalDomain.HYDRAULIC);
+        tank.setName("tank");
+        tankSource.connectTo(n1);
+        r.connectBetween(n1, nTank);
+        tank.connectTo(nTank);
+        tankSource.setEffort(sourceEffort);
+        r.setResistanceParameter(1.0);
+        tank.setTimeConstant(1000.0);
+        tank.setStepTime(1.0);
+        tank.setInitialEffort(0.0);
+        MaterialLayer.add(SALT, n1);
+        MaterialLayer.setStepTime(n1, 1.0);
+        MaterialLayer.setOriginConcentration(tankSource, SALT, 4.0);
+        MaterialLayer.setInitialConcentration(tank, SALT, 1.0);
+        tankMaterial = (MaterialElementMass) tank.getMaterialElement();
+        tankMaterial.setMass(100.0);
+        tankSolver = new DomainAnalogySolver();
+        tankSolver.addNetwork(n1);
+    }
+
+    private void runTankCycle() {
+        tankSolver.prepareCalculation();
+        tankSolver.doCalculation();
+    }
+
+    /**
+     * Returns the concentration that the tank has after the last cycle. This
+     * prepares the next cycle, so the exchange rates have to be read before.
+     *
+     * @return Concentration of the tank after the last cycle.
+     */
+    private double prepareAndGetTankConcentration() {
+        tankSolver.prepareCalculation();
+        return tankMaterial.getConcentration(SALT);
     }
 
     /**
@@ -233,120 +288,249 @@ public class MaterialLayerTest {
     }
 
     /**
-     * A material manipulation on an element without mass is mixed instantly
-     * into the real inflow: 4.0 with 6.5 and a virtual flow of 4.0 with 0.0
-     * result in 3.25 after rOut, while nMix is not affected. Switching the
-     * manipulation off restores the plain transport.
+     * A virtual flow on an element without mass is mixed instantly into the
+     * real inflow: 4.0 with 6.5 and a virtual flow of 4.0 with 0.0 result in
+     * 3.25 after rOut, while nMix is not affected. The exchange rate is the
+     * real flow multiplied by the change. Switching the virtual flow off
+     * restores the plain transport.
      */
     @Test
-    public void testManipulationWithoutMass() {
-        MaterialElement outMaterial = rOut.getMaterialElement();
-        outMaterial.setManipulationFlow(SALT, 4.0);
-        outMaterial.setManipulationTarget(SALT, 0.0);
-        outMaterial.setMaterialManipulation(SALT, true);
+    public void testVirtualFlowWithoutMass() {
+        MaterialVirtualFlow cleaning
+                = MaterialLayer.addVirtualFlow(rOut, SALT);
+        cleaning.setTarget(0.0);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 6.5, 1e-9);
+        cleaning.setFlow(4.0);
         runCycle();
         assertEquals(MaterialLayer.getConcentration(nMix, SALT), 6.5, 1e-9);
         assertEquals(MaterialLayer.getConcentration(nOut, SALT), 3.25, 1e-9);
-        outMaterial.setMaterialManipulation(SALT, false);
+        assertEquals(cleaning.getExchangeRate(), 4.0 * (3.25 - 6.5), 1e-9);
+        cleaning.setEnabled(false);
         runCycle();
         assertEquals(MaterialLayer.getConcentration(nOut, SALT), 6.5, 1e-9);
+        assertEquals(cleaning.getExchangeRate(), 0.0, 0.0);
     }
 
     /**
-     * A material added later starts with a switched off manipulation, while
-     * the settings of the existing material are kept.
+     * A fraction covers a part of the distance to its target independent of
+     * the flow, reaches the target with 1.0 and has no effect with 0.0.
      */
     @Test
-    public void testManipulationOfAddedMaterial() {
-        MaterialElement outMaterial = rOut.getMaterialElement();
-        outMaterial.setManipulationFlow(SALT, 4.0);
-        outMaterial.setManipulationTarget(SALT, 1.0);
-        outMaterial.setMaterialManipulation(SALT, true);
+    public void testFraction() {
+        MaterialFraction fraction = MaterialLayer.addFraction(rOut, SALT);
+        fraction.setTarget(5.0);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 6.5, 1e-9);
+        fraction.setFraction(0.5);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nMix, SALT), 6.5, 1e-9);
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 5.75, 1e-9);
+        assertEquals(fraction.getExchangeRate(), 4.0 * -0.75, 1e-9);
+        // The same concentration with ten times the flow.
+        fA.setFlow(10.0);
+        fB.setFlow(30.0);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 5.75, 1e-9);
+        assertEquals(fraction.getExchangeRate(), 40.0 * -0.75, 1e-9);
+        fraction.setFraction(1.0);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 5.0, 1e-9);
+        fraction.setEnabled(false);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 6.5, 1e-9);
+        assertEquals(fraction.getExchangeRate(), 0.0, 0.0);
+    }
+
+    /**
+     * The fraction is limited to the range between no effect and the target.
+     */
+    @Test
+    public void testFractionIsLimited() {
+        MaterialFraction fraction = MaterialLayer.addFraction(rOut, SALT);
+        fraction.setFraction(1.5);
+        assertEquals(fraction.getFraction(), 1.0, 0.0);
+        fraction.setFraction(-0.5);
+        assertEquals(fraction.getFraction(), 0.0, 0.0);
+    }
+
+    /**
+     * A virtual flow and two fractions on the same element act one after the
+     * other: 6.5 is mixed to 3.25, and both fractions halve that value. The
+     * sum of the exchange rates is the total change of the flow.
+     */
+    @Test
+    public void testSeveralManipulationsWithoutMass() {
+        MaterialVirtualFlow virtualFlow
+                = MaterialLayer.addVirtualFlow(rOut, SALT);
+        MaterialFraction first = MaterialLayer.addFraction(rOut, SALT);
+        MaterialFraction second = MaterialLayer.addFraction(rOut, SALT);
+        virtualFlow.setFlow(4.0);
+        first.setFraction(0.5);
+        second.setFraction(0.5);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 0.8125, 1e-9);
+        assertEquals(virtualFlow.getExchangeRate() + first.getExchangeRate()
+                + second.getExchangeRate(), 4.0 * (0.8125 - 6.5), 1e-9);
+    }
+
+    /**
+     * Without a flow, nothing is exchanged, so that the value of the previous
+     * run does not remain and would be integrated by the owner.
+     */
+    @Test
+    public void testExchangeRateWithoutFlow() {
+        MaterialVirtualFlow virtualFlow
+                = MaterialLayer.addVirtualFlow(rOut, SALT);
+        MaterialFraction fraction = MaterialLayer.addFraction(rOut, SALT);
+        virtualFlow.setFlow(4.0);
+        fraction.setFraction(0.5);
+        runCycle();
+        assertTrue(virtualFlow.getExchangeRate() < 0.0);
+        assertTrue(fraction.getExchangeRate() < 0.0);
+        fA.setFlow(0.0);
+        fB.setFlow(0.0);
+        runCycle();
+        assertEquals(virtualFlow.getExchangeRate(), 0.0, 0.0);
+        assertEquals(fraction.getExchangeRate(), 0.0, 0.0);
+    }
+
+    /**
+     * A manipulation only affects its own material, also if another material
+     * is added to the network after the manipulation.
+     */
+    @Test
+    public void testManipulationAffectsOnlyItsMaterial() {
+        MaterialFraction fraction = MaterialLayer.addFraction(rOut, SALT);
+        fraction.setFraction(1.0);
         MaterialLayer.add("iron", nA);
-        assertFalse(outMaterial.isMaterialManipulation("iron"));
-        assertEquals(outMaterial.getManipulationFlow("iron"), 0.0, 0.0);
-        assertTrue(outMaterial.isMaterialManipulation(SALT));
-        assertEquals(outMaterial.getManipulationFlow(SALT), 4.0, 0.0);
-        assertEquals(outMaterial.getManipulationTarget(SALT), 1.0, 0.0);
-    }
-
-    /**
-     * An origin defines a fixed concentration, so a manipulation can not be
-     * switched on there, while switching it off is accepted.
-     */
-    @Test
-    public void testManipulationOnOriginRejected() {
-        srcA.getMaterialElement().setMaterialManipulation(SALT, false);
+        MaterialLayer.setOriginConcentration(srcA, "iron", 1.0);
+        MaterialLayer.setOriginConcentration(srcB, "iron", 3.0);
+        runCycle();
+        assertEquals(MaterialLayer.getConcentration(nOut, SALT), 0.0, 1e-9);
+        assertEquals(MaterialLayer.getConcentration(nOut, "iron"), 2.5, 1e-9);
+        assertEquals(fraction.getMaterialName(), SALT);
         assertThrows(ModelErrorException.class, ()
-                -> srcA.getMaterialElement().setMaterialManipulation(SALT,
-                        true));
+                -> MaterialLayer.addFraction(rOut, "unknown"));
     }
 
     /**
-     * A tank without any flow approaches the target concentration of an
-     * active manipulation with each step, keeps its concentration while the
-     * manipulation is switched off and continues when it is switched on
-     * again. With a flow, the virtual flow is added to the real inflow.
+     * An origin defines a fixed concentration and rejects all manipulations,
+     * while a feed needs a content and a fraction needs a massless element.
      */
     @Test
-    public void testManipulationWithMass() {
-        OpenOrigin src = new OpenOrigin(PhysicalDomain.HYDRAULIC);
-        LinearDissipator r = new LinearDissipator(PhysicalDomain.HYDRAULIC);
-        SelfCapacitance tank = new SelfCapacitance(PhysicalDomain.HYDRAULIC);
-        GeneralNode n1 = new GeneralNode(PhysicalDomain.HYDRAULIC);
-        GeneralNode n2 = new GeneralNode(PhysicalDomain.HYDRAULIC);
-        src.connectTo(n1);
-        r.connectBetween(n1, n2);
-        tank.connectTo(n2);
-        // Same effort on both sides, so there is no flow.
-        src.setEffort(0.0);
-        r.setResistanceParameter(1.0);
-        tank.setTimeConstant(1000.0);
-        tank.setStepTime(1.0);
-        tank.setInitialEffort(0.0);
+    public void testManipulationRejectedByWrongElement() {
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.addVirtualFlow(srcA, SALT));
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.addFeed(srcA, SALT));
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.addFraction(srcA, SALT));
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.addFeed(rOut, SALT));
+        buildTank(0.0);
+        assertThrows(ModelErrorException.class, ()
+                -> MaterialLayer.addFraction(tank, SALT));
+    }
 
-        MaterialLayer.add(SALT, n1);
-        MaterialLayer.setStepTime(n1, 1.0);
-        MaterialLayer.setOriginConcentration(src, SALT, 4.0);
-        MaterialLayer.setInitialConcentration(tank, SALT, 1.0);
-        MaterialElementMass tankMaterial
-                = (MaterialElementMass) tank.getMaterialElement();
-        tankMaterial.setMass(100.0);
-        tankMaterial.setManipulationFlow(SALT, 10.0);
-        tankMaterial.setManipulationTarget(SALT, 0.0);
-        tankMaterial.setMaterialManipulation(SALT, true);
-        DomainAnalogySolver tankSolver = new DomainAnalogySolver();
-        tankSolver.addNetwork(n1);
+    /**
+     * A tank without any flow approaches the target concentration of a virtual
+     * flow with each step, keeps its concentration while the virtual flow is
+     * switched off and continues when it is switched on again. With a flow,
+     * the virtual flow is added to the real inflow.
+     */
+    @Test
+    public void testVirtualFlowWithMass() {
+        buildTank(0.0);
+        MaterialVirtualFlow cleaning
+                = MaterialLayer.addVirtualFlow(tank, SALT);
+        cleaning.setFlow(10.0);
 
         double expected = 100.0 / 110.0;
-        tankSolver.prepareCalculation();
-        tankSolver.doCalculation();
-        assertEquals(n2.getFlow(tank), 0.0, 0.0);
-        tankSolver.prepareCalculation();
-        assertEquals(tankMaterial.getConcentration(SALT), expected, 1e-12);
+        runTankCycle();
+        assertEquals(nTank.getFlow(tank), 0.0, 0.0);
+        // The removed amount is missing in the tank of 100 kg.
+        assertEquals(cleaning.getExchangeRate(), 100.0 * (expected - 1.0),
+                1e-9);
+        assertEquals(prepareAndGetTankConcentration(), expected, 1e-12);
 
-        tankMaterial.setMaterialManipulation(SALT, false);
-        tankSolver.doCalculation();
-        tankSolver.prepareCalculation();
-        assertEquals(tankMaterial.getConcentration(SALT), expected, 1e-12);
+        cleaning.setEnabled(false);
+        runTankCycle();
+        assertEquals(cleaning.getExchangeRate(), 0.0, 0.0);
+        assertEquals(prepareAndGetTankConcentration(), expected, 1e-12);
 
-        tankMaterial.setMaterialManipulation(SALT, true);
-        tankSolver.doCalculation();
-        tankSolver.prepareCalculation();
+        cleaning.setEnabled(true);
+        runTankCycle();
         expected = expected * 100.0 / 110.0;
-        assertEquals(tankMaterial.getConcentration(SALT), expected, 1e-12);
+        assertEquals(prepareAndGetTankConcentration(), expected, 1e-12);
 
         // With a flow into the tank, the virtual flow adds to the inflow.
-        src.setEffort(10.0);
-        double start = tankMaterial.getConcentration(SALT);
-        tankSolver.prepareCalculation();
-        tankSolver.doCalculation();
-        double inflow = n2.getFlow(tank);
+        tankSource.setEffort(10.0);
+        double start = expected;
+        runTankCycle();
+        double inflow = nTank.getFlow(tank);
         assertTrue(inflow > 0.0);
-        tankSolver.prepareCalculation();
-        expected = (100.0 * start + inflow * 4.0 + 10.0 * 0.0)
-                / (100.0 + inflow + 10.0);
-        assertEquals(tankMaterial.getConcentration(SALT), expected, 1e-9);
+        expected = (100.0 * start + inflow * 4.0) / (100.0 + inflow + 10.0);
+        assertEquals(prepareAndGetTankConcentration(), expected, 1e-9);
+    }
+
+    /**
+     * A feed adds the same amount in each step independent of the
+     * concentration, so a tank of 100 kg without a flow rises by 0.05 with
+     * each step of a feed of 5.0. A negative rate and a feed into a tank
+     * without a mass have no effect.
+     */
+    @Test
+    public void testFeed() {
+        buildTank(0.0);
+        MaterialFeed feed = MaterialLayer.addFeed(tank, SALT);
+        runTankCycle();
+        assertEquals(prepareAndGetTankConcentration(), 1.0, 0.0);
+        feed.setRate(5.0);
+        runTankCycle();
+        assertEquals(prepareAndGetTankConcentration(), 1.05, 1e-12);
+        runTankCycle();
+        assertEquals(feed.getExchangeRate(), 5.0, 1e-12);
+        assertEquals(prepareAndGetTankConcentration(), 1.10, 1e-12);
+        feed.setRate(-5.0);
+        runTankCycle();
+        assertEquals(feed.getExchangeRate(), 0.0, 0.0);
+        assertEquals(prepareAndGetTankConcentration(), 1.10, 1e-12);
+
+        feed.setRate(5.0);
+        tankMaterial.setMass(0.0);
+        runTankCycle();
+        assertEquals(feed.getExchangeRate(), 0.0, 0.0);
+        assertEquals(prepareAndGetTankConcentration(), 1.10, 1e-12);
+    }
+
+    /**
+     * Two feeds and two virtual flows of the same material act together on a
+     * tank without a flow, and the sum of their exchange rates is exactly the
+     * change of the content.
+     */
+    @Test
+    public void testSeveralAdmixturesWithMass() {
+        buildTank(0.0);
+        MaterialFeed feedA = MaterialLayer.addFeed(tank, SALT);
+        MaterialFeed feedB = MaterialLayer.addFeed(tank, SALT);
+        MaterialVirtualFlow cleaning
+                = MaterialLayer.addVirtualFlow(tank, SALT);
+        MaterialVirtualFlow corrosion
+                = MaterialLayer.addVirtualFlow(tank, SALT);
+        feedA.setRate(5.0);
+        feedB.setRate(3.0);
+        cleaning.setFlow(10.0);
+        corrosion.setFlow(2.0);
+        corrosion.setTarget(6.0);
+        double expected = (100.0 + 5.0 + 3.0 + 2.0 * 6.0) / 112.0;
+        runTankCycle();
+        double exchangeRate = feedA.getExchangeRate()
+                + feedB.getExchangeRate() + cleaning.getExchangeRate()
+                + corrosion.getExchangeRate();
+        double result = prepareAndGetTankConcentration();
+        assertEquals(result, expected, 1e-12);
+        assertEquals(exchangeRate, 100.0 * (result - 1.0), 1e-9);
     }
 
     /**

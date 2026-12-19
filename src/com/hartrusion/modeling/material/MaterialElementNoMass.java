@@ -24,6 +24,9 @@
 package com.hartrusion.modeling.material;
 
 import com.hartrusion.modeling.general.AbstractElement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Material part of an element without an own content, like a flow resistance,
@@ -31,9 +34,14 @@ import com.hartrusion.modeling.general.AbstractElement;
  * delay. If more than one flow goes into the element, the inflows are mixed
  * ideally and the mixture leaves the element on all outbound connections. This
  * is the same calculation as the HeatSimpleHandler does for the temperature.
- * An active material manipulation is mixed in as an additional virtual inflow
- * with the target concentration, so that it changes the outflow concentration
- * instantly, but only while there is a real inflow.
+ *
+ * <p>
+ * The mixture can be changed instantly by manipulations, but only while there
+ * is a real inflow. The virtual flows are mixed in as additional inflows first,
+ * after which the fractions are applied to the mixture in the order in which
+ * they were added. An element with a fraction and a target of 0.0 is a filter,
+ * whose efficiency and capacity have to be calculated by the component that
+ * owns the element.
  */
 public class MaterialElementNoMass extends MaterialElement {
 
@@ -42,6 +50,17 @@ public class MaterialElementNoMass extends MaterialElement {
      * avoid an allocation on each run.
      */
     private double[] mixedConcentration = new double[0];
+
+    /**
+     * Sum of the real and the virtual inflow of each material, which is kept as
+     * a field only to avoid an allocation on each run.
+     */
+    private double[] totalInflow = new double[0];
+
+    /**
+     * All fractions of this element in the order in which they are applied.
+     */
+    private final List<MaterialFraction> fractions = new ArrayList<>();
 
     public MaterialElementNoMass(AbstractElement element) {
         super(element);
@@ -53,12 +72,30 @@ public class MaterialElementNoMass extends MaterialElement {
             return false;
         }
         mixedConcentration = new double[getMaterialCount()];
+        totalInflow = new double[getMaterialCount()];
         return true;
+    }
+
+    /**
+     * Adds a fraction that moves the concentration of the flow towards a
+     * target, which has no effect until its fraction is set.
+     *
+     * @param materialName Unique name of the material.
+     * @return The new manipulation, which is used to set its values.
+     */
+    public MaterialFraction addFraction(String materialName) {
+        MaterialFraction fraction = new MaterialFraction(materialName,
+                getMaterialIndex(materialName));
+        fractions.add(fraction);
+        return fraction;
     }
 
     @Override
     public void prepareMaterialCalculation() {
-        // There is no state inside the element.
+        super.prepareMaterialCalculation();
+        for (MaterialFraction fraction : fractions) {
+            fraction.setExchangeRate(0.0);
+        }
     }
 
     /**
@@ -100,14 +137,11 @@ public class MaterialElementNoMass extends MaterialElement {
         }
         boolean didSomething = false;
         if (inflow > 0.0) {
-            // An active material manipulation is mixed in instantly as an
-            // additional virtual inflow, which only exists with a real inflow.
-            double virtualFlow;
-            for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
-                virtualFlow = getActiveManipulationFlow(mdx);
-                mixedConcentration[mdx] = (mixedConcentration[mdx]
-                        + virtualFlow * getManipulationTarget(mdx))
-                        / (inflow + virtualFlow);
+            mixAdmixtures(inflow);
+            for (MaterialFraction fraction : fractions) {
+                int mdx = fraction.getMaterialIndex();
+                mixedConcentration[mdx] = fraction.applyToFlow(
+                        mixedConcentration[mdx], inflow);
             }
             for (int idx = 0; idx < materialNodes.length; idx++) {
                 if (getInflow(idx) > 0.0) {
@@ -122,5 +156,30 @@ public class MaterialElementNoMass extends MaterialElement {
             }
         }
         return didSomething;
+    }
+
+    /**
+     * Divides the summed products of inflow and concentration by the inflow and
+     * includes the admixtures as additional inflows, which are different for
+     * each material.
+     *
+     * @param inflow Sum of the real inflows, above zero.
+     */
+    private void mixAdmixtures(double inflow) {
+        Arrays.fill(totalInflow, inflow);
+        for (MaterialAdmixture admixture : admixtures) {
+            int mdx = admixture.getMaterialIndex();
+            totalInflow[mdx] = totalInflow[mdx] + admixture.getActiveFlow();
+            mixedConcentration[mdx] = mixedConcentration[mdx]
+                    + admixture.getActiveAmount();
+        }
+        for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
+            mixedConcentration[mdx] = mixedConcentration[mdx]
+                    / totalInflow[mdx];
+        }
+        for (MaterialAdmixture admixture : admixtures) {
+            admixture.updateExchangeRate(
+                    mixedConcentration[admixture.getMaterialIndex()]);
+        }
     }
 }

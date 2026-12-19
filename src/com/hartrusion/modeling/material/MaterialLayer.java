@@ -155,6 +155,59 @@ public final class MaterialLayer {
     }
 
     /**
+     * Adds a virtual flow with a target concentration to an element, which
+     * moves the concentration of the element towards the target.
+     *
+     * @param element Element with a material element assigned, not an origin.
+     * @param materialName Unique name of the material.
+     * @return The new manipulation, which is used to set its values.
+     */
+    public static MaterialVirtualFlow addVirtualFlow(AbstractElement element,
+            String materialName) {
+        if (element.getMaterialElement() == null) {
+            throw new ModelErrorException("Element " + element.toString()
+                    + " has no material element assigned.");
+        }
+        return element.getMaterialElement().addVirtualFlow(materialName);
+    }
+
+    /**
+     * Adds a feed to an element with an own fluid content, which adds a
+     * constant amount of material per second without any inflow of fluid.
+     *
+     * @param element Element with a MaterialElementMass assigned.
+     * @param materialName Unique name of the material.
+     * @return The new manipulation, which is used to set its values.
+     */
+    public static MaterialFeed addFeed(AbstractElement element,
+            String materialName) {
+        if (!(element.getMaterialElement()
+                instanceof MaterialElementMass mem)) {
+            throw new ModelErrorException("Element " + element.toString()
+                    + " has no material mass element assigned.");
+        }
+        return mem.addFeed(materialName);
+    }
+
+    /**
+     * Adds a fraction to an element without an own fluid content, which moves
+     * the concentration of the flow by a fraction towards a target.
+     *
+     * @param element Element with a MaterialElementNoMass assigned.
+     * @param materialName Unique name of the material.
+     * @return The new manipulation, which is used to set its values.
+     */
+    public static MaterialFraction addFraction(AbstractElement element,
+            String materialName) {
+        if (!(element.getMaterialElement()
+                instanceof MaterialElementNoMass noMass)) {
+            throw new ModelErrorException("Element " + element.toString()
+                    + " has no massless material element assigned.");
+        }
+        return noMass.addFraction(materialName);
+    }
+
+    /**
      * Defines the highest concentration of a material for the flow that
      * leaves an element through one of its nodes, like the steam outlet of a
      * steam drum. The material that is held back stays in the element.

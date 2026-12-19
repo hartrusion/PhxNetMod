@@ -41,13 +41,17 @@
  * identified by a unique name.
  *
  * <p>
- * The concentrations inside the elements can be changed by a material
- * manipulation, which is switched on and off per material with
- * setMaterialManipulation of the MaterialElement, also while the model is
- * running. It mixes a virtual flow with a target concentration into the
- * element, which does not exist in the network itself. An element with a mass
- * m approaches the target concentration with the time constant m divided by
- * the flow rate of the virtual flow.
+ * The concentrations can be changed by manipulations, which are added to single
+ * elements with the MaterialLayer and whose values can be changed while the
+ * model is running. A MaterialVirtualFlow moves the concentration of any
+ * element towards a target by mixing in a flow that does not exist in the
+ * network itself, so that an element with a mass m approaches the target with
+ * the time constant m divided by that flow. A MaterialFeed adds a constant
+ * amount per second to an element with a mass. A MaterialFraction moves the
+ * concentration of the flow through an element without a mass by a fraction
+ * towards a target, which describes a filter if the target is zero. Each
+ * manipulation provides the amount of material that it added or removed, so
+ * that the load of a filter can be integrated by the component that owns it.
  *
  * <p>
  * A PhasedClosedSteamedReservoir, which is a steam drum, gets a
