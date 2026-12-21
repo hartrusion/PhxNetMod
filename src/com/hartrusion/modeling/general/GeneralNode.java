@@ -263,8 +263,14 @@ public class GeneralNode {
      *
      * <p>
      * The remaining unknown flow is derived immediately with
-     * {@link #solveLastFlow()}, unless the node is marked to have its last flow
-     * solved externally.
+     * {@link #solveLastFlow()} on every node, also on the nodes with a forced
+     * effort between the sub networks that the DomainAnalogySolver solves in
+     * parallel. There is intentionally no mark that delays this derivation,
+     * because each calculation that uses flows checks itself whether all flows
+     * that it needs are known and calculates nothing otherwise. Calculations
+     * that are called from several threads in the same run must therefore be
+     * written so that repeated calls produce the same result, as described in
+     * the class MaterialElement.
      *
      * @param flow positive: flows out of this node into element. negative:
      * flows into this node from an element.

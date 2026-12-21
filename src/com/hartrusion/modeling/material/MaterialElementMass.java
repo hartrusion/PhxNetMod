@@ -27,7 +27,6 @@ import com.hartrusion.modeling.general.AbstractElement;
 import com.hartrusion.modeling.general.MassedElement;
 import com.hartrusion.modeling.initial.AbstractMaterialIC;
 import com.hartrusion.modeling.initial.MaterialMassIC;
-import java.util.Arrays;
 import java.util.Map;
 
 /**
@@ -61,6 +60,18 @@ import java.util.Map;
  * the element keeps its last concentration instead of throwing an exception.
  * As the own mass is 0.0 until it is set, elements without the MassedElement
  * interface keep their concentration constant until a mass is assigned.
+ *
+ * <p>
+ * The calculation of the content follows the calculation principle that is
+ * described in MaterialElement: it may be called any number of times and from
+ * several threads at once, for example because a steam drum belongs to more
+ * than one sub network of the DomainAnalogySolver. Each call that finds all
+ * flows and inflow concentrations known calculates the next concentration of
+ * each material in local variables, only from values that do not change any
+ * more in this run, and writes nextConcentration once per material with the
+ * finished value. Every call therefore writes the same values, which is why
+ * nextConcentration must never be used to accumulate a sum and why there are no
+ * fields for intermediate results.
  */
 public class MaterialElementMass extends MaterialElement {
 
@@ -78,29 +89,11 @@ public class MaterialElementMass extends MaterialElement {
 
     /**
      * Concentration of each material for the next run, which becomes the
-     * current concentration on the next prepareMaterialCalculation call.
+     * current concentration on the next prepareMaterialCalculation call. Each
+     * value is only written with its finished result, because a calculation
+     * of the content can run more than once and at the same time in one run.
      */
     private double[] nextConcentration = new double[0];
-
-    /**
-     * Amount of each material that stays inside the element in the current
-     * run because an outflow leaves with a lower concentration than the
-     * content. It is kept as a field only to avoid an allocation on each run.
-     */
-    private double[] retainedAmount = new double[0];
-
-    /**
-     * Amount of each material that the admixtures carry in the current run. It
-     * is kept as a field only to avoid an allocation on each run and stays zero
-     * without admixtures.
-     */
-    private double[] admixedAmount = new double[0];
-
-    /**
-     * Mass that the virtual flows of each material add to the mixture in the
-     * current run, which is kept as a field like admixedAmount.
-     */
-    private double[] admixedMass = new double[0];
 
     /**
      * Half-life of each material in seconds, where a value of zero or below
@@ -140,9 +133,6 @@ public class MaterialElementMass extends MaterialElement {
                 getMaterialCount());
         nextConcentration = MaterialNode.extendArray(nextConcentration,
                 getMaterialCount());
-        retainedAmount = new double[getMaterialCount()];
-        admixedAmount = new double[getMaterialCount()];
-        admixedMass = new double[getMaterialCount()];
         halfLife = MaterialNode.extendArray(halfLife, getMaterialCount());
         return true;
     }
@@ -173,7 +163,9 @@ public class MaterialElementMass extends MaterialElement {
 
     /**
      * Sets the concentration of the content on all outflows and calculates the
-     * concentration for the next run as soon as all inflows are known.
+     * concentration for the next run as soon as all flows and inflow
+     * concentrations are known. Without them, it calculates nothing and is
+     * called again later in the same run.
      *
      * @return true if something was calculated.
      */
@@ -199,88 +191,92 @@ public class MaterialElementMass extends MaterialElement {
                 || !allConcentrationsUpdated()) {
             return didSomething;
         }
-        double inflowAmount = 0.0;
         double contentMass = getMass();
-        Arrays.fill(retainedAmount, 0.0);
-        for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
-            nextConcentration[mdx] = contentMass * concentration[mdx];
-        }
+        double inflowAmount = 0.0;
         for (int idx = 0; idx < materialNodes.length; idx++) {
             flow = getInflow(idx);
-            if (flow <= 0.0
-                    || materialNodes[idx].hasNoConcentration(
-                            connectionIndex[idx])) {
-                continue;
-            }
-            inflowAmount = inflowAmount + flow * stepTime;
-            for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
-                nextConcentration[mdx] = nextConcentration[mdx]
-                        + flow * stepTime * materialNodes[idx]
-                                .getConcentration(connectionIndex[idx], mdx);
+            if (flow > 0.0 && !materialNodes[idx].hasNoConcentration(
+                    connectionIndex[idx])) {
+                inflowAmount = inflowAmount + flow * stepTime;
             }
         }
-        // An outflow with a lower concentration than the content leaves the
-        // difference of the material inside the element, which enriches it.
-        double[] outflowConcentration;
-        for (int idx = 0; idx < materialNodes.length; idx++) {
-            flow = getInflow(idx);
-            if (flow >= 0.0) {
-                continue;
-            }
-            outflowConcentration = getOutflowConcentrations(idx);
-            for (int mdx = 0; mdx < retainedAmount.length; mdx++) {
-                retainedAmount[mdx] = retainedAmount[mdx] - flow * stepTime
-                        * (concentration[mdx] - outflowConcentration[mdx]);
-            }
-        }
-        if (!admixtures.isEmpty()) {
-            sumAdmixtures();
-        }
+        double mixedConcentration;
         for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
-            if (contentMass > 0.0
-                    && (inflowAmount + admixedMass[mdx] > 0.0
-                    || admixedAmount[mdx] != 0.0
-                    || retainedAmount[mdx] != 0.0)) {
-                nextConcentration[mdx] = (nextConcentration[mdx]
-                        + admixedAmount[mdx] + retainedAmount[mdx])
-                        / (contentMass + inflowAmount + admixedMass[mdx]);
-            } else {
-                // No mass to mix with or nothing flows in, keep the value.
-                nextConcentration[mdx] = concentration[mdx];
+            mixedConcentration = calculateMixedConcentration(mdx, contentMass,
+                    inflowAmount);
+            // The exchange rates are calculated before the decay, which is not
+            // caused by the admixtures. Nothing is exchanged without a mass.
+            if (contentMass > 0.0) {
+                for (MaterialAdmixture admixture : admixtures) {
+                    if (admixture.getMaterialIndex() == mdx) {
+                        admixture.updateExchangeRate(mixedConcentration);
+                    }
+                }
             }
-        }
-        // The exchange rates are calculated before the decay, which is not
-        // caused by the admixtures. Nothing is exchanged without a mass.
-        if (contentMass > 0.0) {
-            for (MaterialAdmixture admixture : admixtures) {
-                admixture.updateExchangeRate(
-                        nextConcentration[admixture.getMaterialIndex()]);
-            }
-        }
-        for (int mdx = 0; mdx < nextConcentration.length; mdx++) {
             if (contentMass > 0.0 && halfLife[mdx] > 0.0) {
-                nextConcentration[mdx] = nextConcentration[mdx]
+                mixedConcentration = mixedConcentration
                         * Math.exp(-LN2 * stepTime / halfLife[mdx]);
             }
+            nextConcentration[mdx] = mixedConcentration;
         }
         concentrationPrepared = true;
         return true;
     }
 
     /**
-     * Sums up the amount and the virtual mass of all admixtures for each
-     * material in the current run.
+     * Calculates the concentration of one material after the content was mixed
+     * with the inflows, the admixtures and the material that the outflows hold
+     * back, without the decay. It only reads values that do not change any
+     * more in the current run, so that each call returns the same value.
+     *
+     * @param mdx Index of the material.
+     * @param contentMass Mass of the content in the current run.
+     * @param inflowAmount Sum of all real inflows with a concentration,
+     * integrated over the time step.
+     * @return Mixed concentration, or the current concentration if there is
+     * nothing to mix with.
      */
-    private void sumAdmixtures() {
-        Arrays.fill(admixedAmount, 0.0);
-        Arrays.fill(admixedMass, 0.0);
-        for (MaterialAdmixture admixture : admixtures) {
-            int mdx = admixture.getMaterialIndex();
-            admixedAmount[mdx] = admixedAmount[mdx]
-                    + admixture.getActiveAmount() * stepTime;
-            admixedMass[mdx] = admixedMass[mdx]
-                    + admixture.getActiveFlow() * stepTime;
+    private double calculateMixedConcentration(int mdx, double contentMass,
+            double inflowAmount) {
+        double flow;
+        double amount = contentMass * concentration[mdx];
+        for (int idx = 0; idx < materialNodes.length; idx++) {
+            flow = getInflow(idx);
+            if (flow <= 0.0 || materialNodes[idx].hasNoConcentration(
+                    connectionIndex[idx])) {
+                continue;
+            }
+            amount = amount + flow * stepTime * materialNodes[idx]
+                    .getConcentration(connectionIndex[idx], mdx);
         }
+        // An outflow with a lower concentration than the content leaves the
+        // difference of the material inside the element, which enriches it.
+        double retainedAmount = 0.0;
+        for (int idx = 0; idx < materialNodes.length; idx++) {
+            flow = getInflow(idx);
+            if (flow < 0.0) {
+                retainedAmount = retainedAmount - flow * stepTime
+                        * (concentration[mdx]
+                        - getOutflowConcentrations(idx)[mdx]);
+            }
+        }
+        double admixedAmount = 0.0;
+        double admixedMass = 0.0;
+        for (MaterialAdmixture admixture : admixtures) {
+            if (admixture.getMaterialIndex() == mdx) {
+                admixedAmount = admixedAmount
+                        + admixture.getActiveAmount() * stepTime;
+                admixedMass = admixedMass
+                        + admixture.getActiveFlow() * stepTime;
+            }
+        }
+        if (contentMass > 0.0 && (inflowAmount + admixedMass > 0.0
+                || admixedAmount != 0.0 || retainedAmount != 0.0)) {
+            return (amount + admixedAmount + retainedAmount)
+                    / (contentMass + inflowAmount + admixedMass);
+        }
+        // No mass to mix with or nothing flows in, keep the value.
+        return concentration[mdx];
     }
 
     /**

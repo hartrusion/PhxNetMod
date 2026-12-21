@@ -27,7 +27,6 @@ import com.hartrusion.modeling.exceptions.CalculationException;
 import com.hartrusion.modeling.exceptions.ModelErrorException;
 import com.hartrusion.modeling.general.GeneralNode;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -54,6 +53,15 @@ import java.util.List;
  * arrays, which is the same on all material nodes and material elements of a
  * network because the MaterialLayer adds every material to all of them in the
  * same order.
+ *
+ * <p>
+ * The mixing follows the calculation principle that is described in
+ * MaterialElement. It is called by every connected material element as often
+ * as they are called, and on the boundary nodes between the sub networks of a
+ * DomainAnalogySolver also from several threads at once. It mixes only when
+ * all flows and all inbound concentrations are known, sums up in local
+ * variables and writes each concentration only with its finished value, so
+ * that a further call can only write the same values again.
  */
 public class MaterialNode {
 
@@ -96,12 +104,6 @@ public class MaterialNode {
     private double[] mixedConcentration = new double[0];
 
     /**
-     * Sum of the product of flow and concentration of all inbound connections,
-     * which is kept as a field only to avoid an allocation on each run.
-     */
-    private double[] inboundSum = new double[0];
-
-    /**
      * Creates the material node for an existing general node. The number of
      * connections is taken from the general node, so the network topology must
      * be complete when this object is created.
@@ -134,7 +136,6 @@ public class MaterialNode {
             concentration[idx] = extendArray(concentration[idx], count);
         }
         mixedConcentration = extendArray(mixedConcentration, count);
-        inboundSum = new double[count];
         return true;
     }
 
@@ -292,7 +293,8 @@ public class MaterialNode {
      *
      * <p>
      * This is called by the material elements of all connected elements, as it
-     * is unknown which of them will provide the last missing value.
+     * is unknown which of them will provide the last missing value, so that it
+     * can run several times and at the same time in one run.
      *
      * @return true if something was calculated.
      */
@@ -325,7 +327,6 @@ public class MaterialNode {
             return didSomething;
         }
         double inFlow = 0.0;
-        Arrays.fill(inboundSum, 0.0);
         for (int idx = 0; idx < concentration.length; idx++) {
             flow = node.getFlow(idx);
             if (flow >= 0.0) {
@@ -338,24 +339,34 @@ public class MaterialNode {
                 continue;
             }
             inFlow = inFlow - flow;
-            for (int mdx = 0; mdx < inboundSum.length; mdx++) {
-                inboundSum[mdx] = inboundSum[mdx]
-                        - flow * concentration[idx][mdx];
-            }
         }
+        // Each material is summed up in a local variable and written to the
+        // outbound connections with its finished value, so that another call
+        // in the same run can only write the same values again.
         if (inFlow > 0.0) {
-            for (int mdx = 0; mdx < inboundSum.length; mdx++) {
-                mixedConcentration[mdx] = inboundSum[mdx] / inFlow;
+            double inboundSum;
+            for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
+                inboundSum = 0.0;
+                for (int idx = 0; idx < concentration.length; idx++) {
+                    flow = node.getFlow(idx);
+                    if (flow < 0.0 && !noConcentration[idx]) {
+                        inboundSum = inboundSum
+                                - flow * concentration[idx][mdx];
+                    }
+                }
+                mixedConcentration[mdx] = inboundSum / inFlow;
+                for (int idx = 0; idx < concentration.length; idx++) {
+                    if (!concentrationUpdated[idx]) {
+                        concentration[idx][mdx] = mixedConcentration[mdx];
+                    }
+                }
             }
         }
         for (int idx = 0; idx < concentration.length; idx++) {
             if (concentrationUpdated[idx]) {
                 continue;
             }
-            if (inFlow > 0.0) {
-                System.arraycopy(mixedConcentration, 0, concentration[idx], 0,
-                        mixedConcentration.length);
-            } else {
+            if (inFlow <= 0.0) {
                 noConcentration[idx] = true;
             }
             concentrationUpdated[idx] = true;

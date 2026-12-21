@@ -64,7 +64,9 @@ public class MaterialElementMassSplitter extends MaterialElementMass {
     /**
      * Concentration of each material of the flow leaving the element through
      * each node, indexed as [node][material]. It is kept as a field only to
-     * avoid an allocation on each run.
+     * avoid an allocation on each run. Each value is directly written with its
+     * result from the content, so that a call from another thread in the same
+     * run can only write the same value again.
      */
     private final double[][] limitedConcentration;
 

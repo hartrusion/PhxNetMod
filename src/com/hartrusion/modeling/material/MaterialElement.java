@@ -58,6 +58,36 @@ import java.util.List;
  * subclasses except the MaterialOrigin support the MaterialVirtualFlow of this
  * class, and they add the types that are only possible with or without an own
  * content.
+ *
+ * <p>
+ * The calculation follows the calculation principle of the whole library, on
+ * which the iterative solving and the parallel solving of the
+ * DomainAnalogySolver rely. Neither the element nor the solver knows the order
+ * in which the elements are calculated, because that order depends on how the
+ * flows spread through the network, so doMaterialCalculation is called many
+ * times per run, from different places and, for elements and nodes on the
+ * boundary between parallel sub networks, also from several threads at the
+ * same time. Each call first checks whether all values that it needs are known
+ * in the current run. Only if they are, it calculates and returns true,
+ * because then more information is available than before, which may allow
+ * other calculations to continue. Otherwise it calculates nothing, returns
+ * false and is called again later. A finished result is marked with a flag
+ * like concentrationPrepared, which is the same concept as temperaturePrepared
+ * and heatEnergyPrepared of the heat handlers.
+ *
+ * <p>
+ * Repeated and simultaneous calls are therefore a normal part of the design and
+ * must not be prevented. They are harmless as long as each calculation only
+ * reads values that do not change any more in the run, keeps all intermediate
+ * sums in local variables and writes each result field only once with its
+ * finished value, so that every call writes the same values. A result field
+ * must never be used to accumulate a sum, and no field may hold an intermediate
+ * result, because a second call would then reset or process the value of the
+ * first one again. If a calculation still gives different results depending on
+ * the order or on simultaneous calls, the calculation itself breaks this
+ * principle and has to be corrected. Locks, synchronization or a restriction of
+ * the parallel solving are not a solution, because they do not fit this concept
+ * and can not be maintained in it.
  */
 public abstract class MaterialElement {
 
@@ -199,7 +229,9 @@ public abstract class MaterialElement {
     /**
      * Calculates the concentrations inside the element and on the connected
      * material nodes as far as the known flows allow. This is called from the
-     * doCalculation method of the element.
+     * doCalculation method of the element, which happens any number of times
+     * and, on the boundary between parallel sub networks, from several threads
+     * at once in the same run.
      *
      * @return true if something was calculated.
      */

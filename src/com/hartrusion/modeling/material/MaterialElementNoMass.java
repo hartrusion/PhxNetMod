@@ -25,7 +25,6 @@ package com.hartrusion.modeling.material;
 
 import com.hartrusion.modeling.general.AbstractElement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -42,20 +41,24 @@ import java.util.List;
  * they were added. An element with a fraction and a target of 0.0 is a filter,
  * whose efficiency and capacity have to be calculated by the component that
  * owns the element.
+ *
+ * <p>
+ * The mixing follows the calculation principle that is described in
+ * MaterialElement: each material is summed up in local variables from values
+ * that do not change any more in the current run, and mixedConcentration is
+ * only written with the finished value, so that a repeated call writes the same
+ * values again.
  */
 public class MaterialElementNoMass extends MaterialElement {
 
     /**
-     * Concentrations of the mixed inflow, which is kept as a field only to
-     * avoid an allocation on each run.
+     * Concentrations of the mixed inflow after all manipulations, which are
+     * set on the outbound connections. It is kept as a field only to avoid an
+     * allocation on each run, and each value is only written with its finished
+     * result, so that another call in the same run can only write the same
+     * value again.
      */
     private double[] mixedConcentration = new double[0];
-
-    /**
-     * Sum of the real and the virtual inflow of each material, which is kept as
-     * a field only to avoid an allocation on each run.
-     */
-    private double[] totalInflow = new double[0];
 
     /**
      * All fractions of this element in the order in which they are applied.
@@ -72,7 +75,6 @@ public class MaterialElementNoMass extends MaterialElement {
             return false;
         }
         mixedConcentration = new double[getMaterialCount()];
-        totalInflow = new double[getMaterialCount()];
         return true;
     }
 
@@ -113,9 +115,6 @@ public class MaterialElementNoMass extends MaterialElement {
         }
         double flow;
         double inflow = 0.0;
-        for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
-            mixedConcentration[mdx] = 0.0;
-        }
         for (int idx = 0; idx < materialNodes.length; idx++) {
             flow = getInflow(idx);
             if (flow <= 0.0) {
@@ -129,19 +128,12 @@ public class MaterialElementNoMass extends MaterialElement {
                 continue; // practically zero flow
             }
             inflow = inflow + flow;
-            for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
-                mixedConcentration[mdx] = mixedConcentration[mdx] + flow
-                        * materialNodes[idx].getConcentration(
-                                connectionIndex[idx], mdx);
-            }
         }
         boolean didSomething = false;
         if (inflow > 0.0) {
-            mixAdmixtures(inflow);
-            for (MaterialFraction fraction : fractions) {
-                int mdx = fraction.getMaterialIndex();
-                mixedConcentration[mdx] = fraction.applyToFlow(
-                        mixedConcentration[mdx], inflow);
+            for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
+                mixedConcentration[mdx] = calculateMixedConcentration(mdx,
+                        inflow);
             }
             for (int idx = 0; idx < materialNodes.length; idx++) {
                 if (getInflow(idx) > 0.0) {
@@ -159,27 +151,47 @@ public class MaterialElementNoMass extends MaterialElement {
     }
 
     /**
-     * Divides the summed products of inflow and concentration by the inflow and
-     * includes the admixtures as additional inflows, which are different for
-     * each material.
+     * Calculates the concentration of one material in the mixed inflow,
+     * including the admixtures as additional inflows and the fractions, which
+     * are applied in the order in which they were added. The exchange rates of
+     * the manipulations are updated on the way. It only reads values that do
+     * not change any more in the current run, so that each call returns the
+     * same value.
      *
-     * @param inflow Sum of the real inflows, above zero.
+     * @param mdx Index of the material.
+     * @param inflow Sum of the real inflows with a concentration, above zero.
+     * @return Concentration of the material that leaves the element.
      */
-    private void mixAdmixtures(double inflow) {
-        Arrays.fill(totalInflow, inflow);
+    private double calculateMixedConcentration(int mdx, double inflow) {
+        double flow;
+        double amount = 0.0;
+        for (int idx = 0; idx < materialNodes.length; idx++) {
+            flow = getInflow(idx);
+            if (flow <= 0.0 || materialNodes[idx].hasNoConcentration(
+                    connectionIndex[idx])) {
+                continue;
+            }
+            amount = amount + flow * materialNodes[idx].getConcentration(
+                    connectionIndex[idx], mdx);
+        }
+        double totalInflow = inflow;
         for (MaterialAdmixture admixture : admixtures) {
-            int mdx = admixture.getMaterialIndex();
-            totalInflow[mdx] = totalInflow[mdx] + admixture.getActiveFlow();
-            mixedConcentration[mdx] = mixedConcentration[mdx]
-                    + admixture.getActiveAmount();
+            if (admixture.getMaterialIndex() == mdx) {
+                totalInflow = totalInflow + admixture.getActiveFlow();
+                amount = amount + admixture.getActiveAmount();
+            }
         }
-        for (int mdx = 0; mdx < mixedConcentration.length; mdx++) {
-            mixedConcentration[mdx] = mixedConcentration[mdx]
-                    / totalInflow[mdx];
-        }
+        double mixed = amount / totalInflow;
         for (MaterialAdmixture admixture : admixtures) {
-            admixture.updateExchangeRate(
-                    mixedConcentration[admixture.getMaterialIndex()]);
+            if (admixture.getMaterialIndex() == mdx) {
+                admixture.updateExchangeRate(mixed);
+            }
         }
+        for (MaterialFraction fraction : fractions) {
+            if (fraction.getMaterialIndex() == mdx) {
+                mixed = fraction.applyToFlow(mixed, inflow);
+            }
+        }
+        return mixed;
     }
 }
